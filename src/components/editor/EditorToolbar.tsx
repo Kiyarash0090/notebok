@@ -5,23 +5,26 @@ import {
   Strikethrough,
   Highlighter,
   Code,
-  Type,
+  Underline,
+  Heading,
   Heading1,
   Heading2,
   Heading3,
   Quote,
   Lightbulb,
+  List,
+  ListOrdered,
   ListChecks,
   Sigma,
   Table,
   ImagePlus,
   Mic,
-  ClipboardPaste,
   Minus,
   ChevronDown,
   Undo2,
   Redo2,
   Check,
+  ScanText,
 } from 'lucide-react';
 import { NoteBlock } from '../../types';
 import { HIGHLIGHT_COLOR_LIST, HIGHLIGHT_COLORS, HighlightColorId } from '../../lib/richText';
@@ -32,6 +35,7 @@ interface EditorToolbarProps {
   onAddMedia: () => void;
   onRecord: () => void;
   onImportText: () => void;
+  onImageToText?: () => void;
   activeMarks?: Set<string>;
   highlightColor?: HighlightColorId;
   onSelectHighlightColor?: (color: HighlightColorId) => void;
@@ -52,6 +56,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   onAddMedia,
   onRecord,
   onImportText,
+  onImageToText,
   activeMarks,
   highlightColor = 'yellow',
   onSelectHighlightColor,
@@ -62,9 +67,12 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   onRedo,
 }) => {
   const [highlightMenuPos, setHighlightMenuPos] = useState<{ top: number; left: number } | null>(null);
+  const [headingMenuPos, setHeadingMenuPos] = useState<{ top: number; left: number } | null>(null);
   const highlightTriggerRef = useRef<HTMLDivElement | null>(null);
+  const headingTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const toggleHighlightMenu = () => {
+    setHeadingMenuPos(null);
     if (highlightMenuPos) {
       setHighlightMenuPos(null);
       return;
@@ -82,18 +90,40 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
     });
   };
 
+  const toggleHeadingMenu = () => {
+    setHighlightMenuPos(null);
+    if (headingMenuPos) {
+      setHeadingMenuPos(null);
+      return;
+    }
+    const rect = headingTriggerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const menuWidth = 156;
+    const clampedLeft = Math.max(
+      12,
+      Math.min(window.innerWidth - menuWidth - 12, rect.left + rect.width / 2 - menuWidth / 2)
+    );
+    setHeadingMenuPos({
+      top: rect.bottom + 8,
+      left: clampedLeft,
+    });
+  };
+
   const preHighlightMarks: { key: string; title: string; icon: React.ReactNode }[] = [
     { key: 'bold', title: 'ضخیم (Ctrl+B)', icon: <Bold className="w-4 h-4" /> },
     { key: 'italic', title: 'مورب (Ctrl+I)', icon: <Italic className="w-4 h-4" /> },
+    { key: 'underline', title: 'زیرخط (Ctrl+U)', icon: <Underline className="w-4 h-4" /> },
     { key: 'strike', title: 'خط‌خورده (Ctrl+Shift+X)', icon: <Strikethrough className="w-4 h-4" /> },
   ];
   const currentSwatchColor = HIGHLIGHT_COLORS[activeHighlightColor || highlightColor].swatch;
 
+  const headingOptions: { level: 1 | 2 | 3; title: string; icon: React.ReactNode }[] = [
+    { level: 1, title: 'تیتر بزرگ', icon: <Heading1 className="w-4 h-4" /> },
+    { level: 2, title: 'تیتر متوسط', icon: <Heading2 className="w-4 h-4" /> },
+    { level: 3, title: 'تیتر کوچک', icon: <Heading3 className="w-4 h-4" /> },
+  ];
+
   const blocks: { title: string; icon: React.ReactNode; run: () => void }[] = [
-    { title: 'متن ساده', icon: <Type className="w-4 h-4" />, run: () => onInsertBlock('paragraph') },
-    { title: 'تیتر بزرگ', icon: <Heading1 className="w-4 h-4" />, run: () => onInsertBlock('heading', { level: 1 }) },
-    { title: 'تیتر متوسط', icon: <Heading2 className="w-4 h-4" />, run: () => onInsertBlock('heading', { level: 2 }) },
-    { title: 'تیتر کوچک', icon: <Heading3 className="w-4 h-4" />, run: () => onInsertBlock('heading', { level: 3 }) },
     { title: 'نقل قول', icon: <Quote className="w-4 h-4" />, run: () => onInsertBlock('quote') },
     {
       title: 'کادر تأکید',
@@ -102,11 +132,13 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
     },
     { title: 'چک‌لیست', icon: <ListChecks className="w-4 h-4" />, run: () => onInsertBlock('checklist') },
     { title: 'فرمول ریاضی', icon: <Sigma className="w-4 h-4" />, run: () => onInsertBlock('math') },
-    { title: 'بلوک کد', icon: <Code className="w-4 h-4" />, run: () => onInsertBlock('code') },
+    { title: 'کد', icon: <Code className="w-4 h-4" />, run: () => onInsertBlock('code') },
     { title: 'جدول', icon: <Table className="w-4 h-4" />, run: () => onInsertBlock('table') },
     { title: 'افزودن رسانه', icon: <ImagePlus className="w-4 h-4" />, run: onAddMedia },
+    ...(onImageToText
+      ? [{ title: 'تبدیل تصویر به متن (هوش مصنوعی)', icon: <ScanText className="w-4 h-4" />, run: onImageToText }]
+      : []),
     { title: 'ضبط صدا', icon: <Mic className="w-4 h-4" />, run: onRecord },
-    { title: 'ایمپورت متن', icon: <ClipboardPaste className="w-4 h-4" />, run: onImportText },
     { title: 'جداکننده', icon: <Minus className="w-4 h-4" />, run: () => onInsertBlock('divider') },
   ];
 
@@ -205,6 +237,36 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
           >
             <Code className="w-4 h-4" />
           </button>
+
+          <div className="w-px h-4 mx-0.5 bg-[#D4D8C8] dark:bg-[#43493E]" />
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => onCommand('bulletList')}
+            className={`${btnClass} ${
+              activeMarks?.has('bulletList')
+                ? 'bg-[#D0E8B2] dark:bg-[#324B10] text-[#1A3700] dark:text-[#D0E8B2] shadow-2xs'
+                : ''
+            }`}
+            title="نشانه‌دار کردن متن"
+          >
+            <List className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => onCommand('orderedList')}
+            className={`${btnClass} ${
+              activeMarks?.has('orderedList')
+                ? 'bg-[#D0E8B2] dark:bg-[#324B10] text-[#1A3700] dark:text-[#D0E8B2] shadow-2xs'
+                : ''
+            }`}
+            title="شماره‌دار کردن متن"
+          >
+            <ListOrdered className="w-4 h-4" />
+          </button>
         </div>
 
         {highlightMenuPos && (
@@ -263,6 +325,20 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
 
         {/* Content Blocks */}
         <div className={`${groupClass} flex-wrap`}>
+          <button
+            ref={headingTriggerRef}
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={toggleHeadingMenu}
+            className={`h-8 px-1.5 rounded-xl flex items-center justify-center gap-0.5 text-[#3F4A35] dark:text-[#BCC2B2] hover:bg-[#D0E8B2] dark:hover:bg-[#324B10] hover:text-[#1A3700] dark:hover:text-[#D0E8B2] transition-all active:scale-90 ${
+              headingMenuPos ? 'bg-[#D0E8B2] dark:bg-[#324B10] text-[#1A3700] dark:text-[#D0E8B2]' : ''
+            }`}
+            title="درج تیتر"
+          >
+            <Heading className="w-4 h-4" />
+            <ChevronDown className="w-3 h-3 opacity-75" />
+          </button>
+
           {blocks.map((b) => (
             <button
               key={b.title}
@@ -276,6 +352,42 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
             </button>
           ))}
         </div>
+
+        {headingMenuPos && (
+          <>
+            <div
+              className="fixed inset-0 z-[90]"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setHeadingMenuPos(null)}
+              onTouchStart={() => setHeadingMenuPos(null)}
+            />
+            <div
+              data-toolbar="heading-menu"
+              onMouseDown={(e) => e.preventDefault()}
+              style={{ top: `${headingMenuPos.top}px`, left: `${headingMenuPos.left}px` }}
+              className="fixed z-[100] w-[156px] bg-[#FAF9F5] dark:bg-[#1C1C17] border border-[#E1E4D5] dark:border-[#43493E] rounded-2xl shadow-2xl p-1.5 anim-scale-in"
+              dir="rtl"
+            >
+              <div className="flex flex-col gap-0.5">
+                {headingOptions.map((opt) => (
+                  <button
+                    key={opt.level}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      onInsertBlock('heading', { level: opt.level });
+                      setHeadingMenuPos(null);
+                    }}
+                    className="flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs font-bold text-[#1A1C16] dark:text-[#E2E3DC] hover:bg-[#D0E8B2]/60 dark:hover:bg-[#324B10]/70 hover:text-[#1A3700] dark:hover:text-[#D0E8B2] transition-colors"
+                  >
+                    {opt.icon}
+                    <span>{opt.title}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

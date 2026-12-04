@@ -33,15 +33,17 @@ import {
   createBlock,
   ensureEditableBlocks,
   pruneEmptyBlocks,
+  unifyParagraphBlocks,
 } from '../../lib/blocks';
 import { BatchUploadProgress, pickMediaFiles, uploadMediaFiles } from '../../lib/media';
 import { UploadProgressBar } from '../UploadProgressBar';
 import { applyMark } from '../../lib/marks';
-import { getActiveMarksAtSelection, HighlightColorId } from '../../lib/richText';
+import { editorHtmlToMarkdown, getActiveMarksAtSelection, HighlightColorId } from '../../lib/richText';
 import { blockMatchesQuery } from '../blocks/BlockRenderer';
 import { BlockEditor } from './BlockEditor';
 import { EditorToolbar } from './EditorToolbar';
 import { FloatingSelectionToolbar } from './FloatingSelectionToolbar';
+import { ImageToTextModal } from './ImageToTextModal';
 import { api } from '../../services/api';
 import { getFlattenedCategoryTree, getCategoryPathString } from '../../lib/categoryUtils';
 import { useBackButton } from '../../lib/useBackButton';
@@ -50,6 +52,12 @@ type EditorSnapshot = {
   title: string;
   blocks: NoteBlock[];
   summary: string;
+};
+
+type CursorSplitAnchor = {
+  blockId: string;
+  beforeMd: string;
+  afterMd: string;
 };
 
 const MAX_HISTORY = 80;
@@ -68,6 +76,22 @@ function snapshotsEqual(a: EditorSnapshot, b: EditorSnapshot): boolean {
     a.summary === b.summary &&
     JSON.stringify(a.blocks) === JSON.stringify(b.blocks)
   );
+}
+
+function buildPayloadSignature(p: Partial<Note>): string {
+  const cleaned = pruneEmptyBlocks(p.blocks || []);
+  return JSON.stringify({
+    title: p.title || '',
+    blocks: cleaned,
+    categoryId: p.categoryId || undefined,
+    color: p.color || 'default',
+    importanceLevel: p.importanceLevel || 'normal',
+    isPinned: !!p.isPinned,
+    isImportant: !!p.isImportant,
+    tags: p.tags || [],
+    summary: p.summary || '',
+    attachments: p.attachments || [],
+  });
 }
 
 type ViewMode = 'edit' | 'preview';
@@ -232,6 +256,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   // Import-text popover: paste text anywhere in the note.
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState('');
+  // AI Image-to-Text (OCR) modal
+  const [imageToTextOpen, setImageToTextOpen] = useState(false);
+  const [imageToTextSource, setImageToTextSource] = useState<{ url: string; name?: string } | null>(null);
   // Autosave toggle: when on, the note persists ~1.2s after the last change
   const [autoSave, setAutoSave] = useState(() => {
     try {
@@ -245,7 +272,6 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [tagInput, setTagInput] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
-  const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
 
   // Mobile Back Button handlers for editor sub-modals & panels
   useBackButton(!!activePanel, () => setActivePanel(null), 'editor-active-panel');
@@ -260,54 +286,106 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     },
     'editor-search-bar'
   );
-  // Only one block's control rail is visible at a time (owned by the editor).
+  // Only one element's contextual controls are visible at a time.
   const [activeBlockId, setActiveBlockId] = useState<string | null>(null);
-  // Last block that was clicked/focused; kept even after blur so the "insert
-  // block" toolbar can always place a new block right below the selected one.
   const lastActiveBlockIdRef = useRef<string | null>(null);
-  // Tracks the last block that received focus (NOT cleared on blur). Used as
-  // fallback when clicking the toolbar without a currently-focused block.
   const lastFocusedBlockIdRef = useRef<string | null>(null);
+  const selectionAnchorRef = useRef<CursorSplitAnchor | null>(null);
+  const pendingInsertRef = useRef<{ anchor: CursorSplitAnchor | null; blockId: string | null } | null>(null);
+  const blocksRef = useRef<NoteBlock[]>(blocks);
+  blocksRef.current = blocks;
+
   useEffect(() => {
     if (activeBlockId) lastFocusedBlockIdRef.current = activeBlockId;
   }, [activeBlockId]);
-  // Bulletproof anchor: capture whichever block contains the currently focused
-  // element via the DOM, independent of per-block focus handlers.
+
+  const blocksContainerRef = useRef<HTMLDivElement>(null);
+
+  const captureRichSelection = useCallback(() => {
+    const container = blocksContainerRef.current;
+    if (!container) return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    const startEl =
+      range.startContainer.nodeType === Node.ELEMENT_NODE
+        ? (range.startContainer as HTMLElement)
+        : range.startContainer.parentElement;
+    const richRoot = startEl?.closest?.('[data-rich-editor="true"][data-block-id]') as HTMLElement | null;
+    if (!richRoot || !container.contains(richRoot)) return;
+    const blockId = richRoot.getAttribute('data-block-id');
+    if (!blockId) return;
+
+    try {
+      const beforeRange = document.createRange();
+      beforeRange.selectNodeContents(richRoot);
+      beforeRange.setEnd(range.startContainer, range.startOffset);
+      const beforeDiv = document.createElement('div');
+      beforeDiv.appendChild(beforeRange.cloneContents());
+      const beforeMd = editorHtmlToMarkdown(beforeDiv);
+
+      const afterRange = document.createRange();
+      afterRange.selectNodeContents(richRoot);
+      afterRange.setStart(range.endContainer, range.endOffset);
+      const afterDiv = document.createElement('div');
+      afterDiv.appendChild(afterRange.cloneContents());
+      const afterMd = editorHtmlToMarkdown(afterDiv);
+
+      selectionAnchorRef.current = { blockId, beforeMd, afterMd };
+      lastActiveBlockIdRef.current = blockId;
+    } catch {
+      /* ignore invalid selection range */
+    }
+  }, []);
+
   useEffect(() => {
-    const handler = () => {
+    const onFocusIn = () => {
       const el = document.activeElement as HTMLElement | null;
       const holder = el?.closest?.('[data-block-id]') as HTMLElement | null;
-      if (holder) lastActiveBlockIdRef.current = holder.getAttribute('data-block-id');
+      if (holder && blocksContainerRef.current?.contains(holder)) {
+        const bid = holder.getAttribute('data-block-id');
+        lastActiveBlockIdRef.current = bid;
+        if (el?.closest?.('[data-rich-editor="true"][data-block-id]')) {
+          captureRichSelection();
+        } else {
+          selectionAnchorRef.current = null;
+        }
+      }
     };
-    document.addEventListener('focusin', handler, true);
-    return () => document.removeEventListener('focusin', handler, true);
-  }, []);
-  // Blocks container ref: track which block was clicked during the capture
-  // phase, BEFORE the document handler or blur events can interfere.
-  const blocksContainerRef = useRef<HTMLDivElement>(null);
+    const onSelectionChange = () => captureRichSelection();
+    document.addEventListener('focusin', onFocusIn, true);
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => {
+      document.removeEventListener('focusin', onFocusIn, true);
+      document.removeEventListener('selectionchange', onSelectionChange);
+    };
+  }, [captureRichSelection]);
+
   useEffect(() => {
     const el = blocksContainerRef.current;
     if (!el) return;
     const onBlocksMouseDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       const block = target?.closest?.('[data-block-id]') as HTMLElement | null;
-      if (block) lastActiveBlockIdRef.current = block.getAttribute('data-block-id');
+      if (block) {
+        const bid = block.getAttribute('data-block-id');
+        lastActiveBlockIdRef.current = bid;
+        if (!target?.closest?.('[data-rich-editor="true"][data-block-id]')) {
+          selectionAnchorRef.current = null;
+        }
+      }
     };
     el.addEventListener('mousedown', onBlocksMouseDown, true);
     return () => el.removeEventListener('mousedown', onBlocksMouseDown, true);
   }, []);
-  // Clear the anchor when clicking outside the blocks area AND outside the
-  // toolbar, so new blocks append at the end. When clicking the toolbar, the
-  // anchor is preserved (from the blocks-container mousedown or focusin).
+
   useEffect(() => {
     const onDocMouseDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
-      // Inside a block → already handled by blocks-container listener
       if (target?.closest?.('[data-block-id]')) return;
-      // Inside the toolbar → preserve anchor (don't clear)
       if (target?.closest?.('[data-toolbar]')) return;
-      // Truly outside → clear anchor
       lastActiveBlockIdRef.current = null;
+      selectionAnchorRef.current = null;
     };
     document.addEventListener('mousedown', onDocMouseDown, true);
     return () => document.removeEventListener('mousedown', onDocMouseDown, true);
@@ -338,24 +416,53 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftKey = noteId ?? 'new-note';
 
+  // Session & concurrency guards so an in-flight save/fetch from a previously
+  // opened note can never overwrite the currently active note's ID or state.
+  const sessionIdRef = useRef(0);
+  const activeSessionNoteKeyRef = useRef<string | undefined>(undefined);
+  const savingRef = useRef(false);
+  const isOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
+  const notePropIdRef = useRef<string | null>(note?.id ?? null);
+  notePropIdRef.current = note?.id ?? null;
+  const lastPersistedSigRef = useRef<string>('');
+
   const initFromNote = useCallback(
     (n: Note) => {
       const initialBlocks = ensureEditableBlocks(n);
       const initialTitle = n.title || '';
       const initialSummary = n.summary || '';
+      const initialCategoryId = n.categoryId || '';
+      const initialColor = n.color || 'default';
+      const initialImportance = n.importanceLevel || 'normal';
+      const initialTags = n.tags || [];
+      const initialAttachments = n.attachments || [];
+
       setNoteId(n.id);
       setTitle(initialTitle);
       setBlocks(initialBlocks);
-      setCategoryId(n.categoryId || '');
-      setColor(n.color || 'default');
-      setImportance(n.importanceLevel || 'normal');
+      setCategoryId(initialCategoryId);
+      setColor(initialColor);
+      setImportance(initialImportance);
       setIsPinned(n.isPinned);
       setIsImportant(n.isImportant);
-      setTags(n.tags || []);
+      setTags(initialTags);
       setSummary(initialSummary);
-      setAttachments(n.attachments || []);
+      setAttachments(initialAttachments);
       setSavedAt(n.updatedAt || null);
       setError(null);
+      lastPersistedSigRef.current = buildPayloadSignature({
+        title: initialTitle,
+        blocks: initialBlocks,
+        categoryId: initialCategoryId || undefined,
+        color: initialColor,
+        importanceLevel: initialImportance,
+        isPinned: n.isPinned,
+        isImportant: n.isImportant,
+        tags: initialTags,
+        summary: initialSummary,
+        attachments: initialAttachments,
+      });
       resetHistory({
         title: initialTitle,
         blocks: initialBlocks,
@@ -368,21 +475,27 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   // Load the note being edited, or reset to a blank composer
   useEffect(() => {
     if (!isOpen) {
+      sessionIdRef.current += 1;
+      activeSessionNoteKeyRef.current = undefined;
+      savingRef.current = false;
       isInitializedRef.current = false;
       if (burstTimerRef.current) {
         clearTimeout(burstTimerRef.current);
         burstTimerRef.current = null;
       }
-      return;
-    }
-    if (note) {
-      initFromNote(note);
-    } else {
-      const initialBlocks = [createBlock('paragraph')];
+      if (draftTimer.current) {
+        clearTimeout(draftTimer.current);
+        draftTimer.current = null;
+      }
+      if (savedTimerRef.current) {
+        clearTimeout(savedTimerRef.current);
+        savedTimerRef.current = null;
+      }
+      lastPersistedSigRef.current = '';
       setNoteId(null);
       setTitle('');
-      setBlocks(initialBlocks);
-      setCategoryId(defaultCategoryId || '');
+      setBlocks([]);
+      setCategoryId('');
       setColor('default');
       setImportance('normal');
       setIsPinned(false);
@@ -391,7 +504,75 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       setSummary('');
       setAttachments([]);
       setSavedAt(null);
+      setRevisions([]);
+      setSaving(false);
+      setJustSaved(false);
       setError(null);
+      setActivePanel(null);
+      setImportOpen(false);
+      setImageToTextOpen(false);
+      setImageToTextSource(null);
+      setMenuOpen(false);
+      setIsSearchOpen(false);
+      setSearchQuery('');
+      setFilterMatchesOnly(false);
+      setZoomedImage(null);
+      selectionAnchorRef.current = null;
+      pendingInsertRef.current = null;
+      lastActiveBlockIdRef.current = null;
+      return;
+    }
+
+    const nextKey = note ? note.id : '__NEW__';
+    if (activeSessionNoteKeyRef.current === nextKey) {
+      return;
+    }
+
+    selectionAnchorRef.current = null;
+    pendingInsertRef.current = null;
+    lastActiveBlockIdRef.current = null;
+
+    sessionIdRef.current += 1;
+    activeSessionNoteKeyRef.current = nextKey;
+    savingRef.current = false;
+    setSaving(false);
+    setJustSaved(false);
+    if (draftTimer.current) {
+      clearTimeout(draftTimer.current);
+      draftTimer.current = null;
+    }
+
+    if (note) {
+      initFromNote(note);
+    } else {
+      const initialBlocks = [createBlock('paragraph')];
+      const initialCat = defaultCategoryId || '';
+      setNoteId(null);
+      setTitle('');
+      setBlocks(initialBlocks);
+      setCategoryId(initialCat);
+      setColor('default');
+      setImportance('normal');
+      setIsPinned(false);
+      setIsImportant(false);
+      setTags([]);
+      setSummary('');
+      setAttachments([]);
+      setSavedAt(null);
+      setRevisions([]);
+      setError(null);
+      lastPersistedSigRef.current = buildPayloadSignature({
+        title: '',
+        blocks: initialBlocks,
+        categoryId: initialCat || undefined,
+        color: 'default',
+        importanceLevel: 'normal',
+        isPinned: false,
+        isImportant: false,
+        tags: [],
+        summary: '',
+        attachments: [],
+      });
       resetHistory({
         title: '',
         blocks: initialBlocks,
@@ -402,6 +583,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     setSearchQuery('');
     setFilterMatchesOnly(false);
     setZoomedImage(null);
+    setMenuOpen(false);
+    setImportOpen(false);
+    setImageToTextOpen(false);
+    setImageToTextSource(null);
     // Desktop has room for the settings column; narrow screens open it on demand
     setActivePanel(window.innerWidth >= 1024 ? (note && initialMode === 'preview' ? null : 'settings') : null);
   }, [isOpen, note, defaultCategoryId, initFromNote, initialMode, resetHistory]);
@@ -546,20 +731,37 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       setRevisions([]);
       return;
     }
+    const sessionAtStart = sessionIdRef.current;
     setLoadingHistory(true);
     api
       .getRevisions(noteId)
-      .then(setRevisions)
-      .catch(() => setRevisions([]))
-      .finally(() => setLoadingHistory(false));
+      .then((list) => {
+        if (isOpenRef.current && sessionIdRef.current === sessionAtStart) {
+          setRevisions(list);
+        }
+      })
+      .catch(() => {
+        if (isOpenRef.current && sessionIdRef.current === sessionAtStart) {
+          setRevisions([]);
+        }
+      })
+      .finally(() => {
+        if (isOpenRef.current && sessionIdRef.current === sessionAtStart) {
+          setLoadingHistory(false);
+        }
+      });
   }, [isOpen, noteId, savedAt]);
 
   // Autosave a draft so an accidental close doesn't lose work
   useEffect(() => {
     if (!isOpen || !hasContent) return;
     if (draftTimer.current) clearTimeout(draftTimer.current);
+    const sessionAtStart = sessionIdRef.current;
+    const keySnapshot = draftKey;
+    const payloadSnapshot = payload;
     draftTimer.current = setTimeout(() => {
-      api.saveDraft(draftKey, payload).catch(() => {});
+      if (!isOpenRef.current || sessionIdRef.current !== sessionAtStart) return;
+      api.saveDraft(keySnapshot, payloadSnapshot).catch(() => {});
     }, 2500);
     return () => {
       if (draftTimer.current) clearTimeout(draftTimer.current);
@@ -569,31 +771,61 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   // Save via the Save button or ⌘/Ctrl+S
   const handleSave = useCallback(
     async (reason?: string) => {
-      if (saving) return;
+      if (savingRef.current || !isOpenRef.current) return;
+      const sessionAtStart = sessionIdRef.current;
+      const targetNoteId = noteId;
+      const propNoteId = notePropIdRef.current;
+
+      // Guard against stale noteId state mismatch with the currently open note prop
+      if (propNoteId && targetNoteId !== propNoteId) {
+        setError('عدم تطابق شناسه جزوه — لطفاً ویرایشگر را ببندید و دوباره باز کنید');
+        return;
+      }
+
+      const wasNew = targetNoteId === null;
+      const payloadSnapshot = payload;
+      const sigAtStart = buildPayloadSignature(payloadSnapshot);
+
+      savingRef.current = true;
       setSaving(true);
       setError(null);
-      const wasNew = noteId === null;
       try {
         const saved = wasNew
-          ? await api.createNote(payload)
-          : await api.updateNote(noteId, { ...payload, revisionReason: reason });
-        setNoteId(saved.id);
-        setSavedAt(saved.updatedAt);
-        // Only flash the "saved" indicator for a manual save, not autosave.
-        if (reason !== 'ذخیره خودکار') {
-          setJustSaved(true);
-          if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
-          savedTimerRef.current = setTimeout(() => setJustSaved(false), 2000);
+          ? await api.createNote(payloadSnapshot)
+          : await api.updateNote(targetNoteId, {
+              ...payloadSnapshot,
+              revisionReason: reason,
+              expectedId: targetNoteId,
+            });
+
+        const sameSession = isOpenRef.current && sessionIdRef.current === sessionAtStart;
+        if (sameSession) {
+          setNoteId(saved.id);
+          setSavedAt(saved.updatedAt);
+          lastPersistedSigRef.current = sigAtStart;
+          // Only flash the "saved" indicator for a manual save, not autosave.
+          if (reason !== 'ذخیره خودکار') {
+            setJustSaved(true);
+            if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+            savedTimerRef.current = setTimeout(() => setJustSaved(false), 2000);
+          }
         }
         await api.deleteDraft(wasNew ? 'new-note' : saved.id).catch(() => {});
-        await onSaved(saved, wasNew, reason);
+        // If the save completed after the user closed/switched notes, still sync
+        // the saved data into App's list without closing the newly opened editor.
+        await onSaved(saved, wasNew, sameSession ? reason : 'ذخیره خودکار');
       } catch (err: any) {
-        setError(err.message || 'خطا در ذخیره');
+        if (isOpenRef.current && sessionIdRef.current === sessionAtStart) {
+          setError(err.message || 'خطا در ذخیره');
+        }
       } finally {
-        setSaving(false);
+        if (sessionIdRef.current === sessionAtStart) {
+          savingRef.current = false;
+          setSaving(false);
+        }
       }
     },
-    [saving, payload, noteId, onSaved]
+    [payload, noteId, onSaved]
   );
 
   // Keep a fresh handleSave for the debounced autosave without adding `saving`
@@ -607,13 +839,29 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
   }, []);
 
-  // Autosave: debounce the payload; skip while closed or when there's no content.
-  // `saving` is deliberately not a dep — including it would re-arm the timer on
-  // every completed save and loop forever.
+  // Autosave: debounce only when the note has actual unsaved edits; skip while closed or empty.
   useEffect(() => {
-    if (!autoSave || !hasContent || !isOpen) return;
-    const t = setTimeout(() => handleSaveRef.current('ذخیره خودکار'), 1200);
-    return () => clearTimeout(t);
+    if (!autoSave || !hasContent || !isOpen || !isInitializedRef.current) return;
+    if (buildPayloadSignature(payload) === lastPersistedSigRef.current) return;
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const sessionAtStart = sessionIdRef.current;
+
+    const schedule = () => {
+      timer = setTimeout(() => {
+        if (!isOpenRef.current || sessionIdRef.current !== sessionAtStart) return;
+        if (savingRef.current) {
+          schedule();
+          return;
+        }
+        handleSaveRef.current('ذخیره خودکار');
+      }, 1200);
+    };
+    schedule();
+
+    return () => {
+      if (timer) clearTimeout(timer);
+    };
   }, [autoSave, payload, hasContent, isOpen]);
 
   // Block operations
@@ -756,138 +1004,364 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [isOpen, handleSave, handleExportPdf, onClose, runMark, handleUndo, handleRedo]);
 
+  const focusBlockTarget = useCallback((blockId: string, caretAtStart = false) => {
+    requestAnimationFrame(() => {
+      const holder = document.querySelector<HTMLElement>(`[data-block-id="${blockId}"]`);
+      if (!holder) return;
+      const checkItem = holder.querySelector<HTMLElement>('[data-check-item]');
+      const richOrTextarea =
+        checkItem ||
+        holder.querySelector<HTMLElement>('[data-rich-editor="true"], textarea');
+      if (!richOrTextarea) return;
+      richOrTextarea.focus();
+      if (richOrTextarea.getAttribute('data-rich-editor') === 'true') {
+        const sel = window.getSelection();
+        if (sel) {
+          const range = document.createRange();
+          range.selectNodeContents(richOrTextarea);
+          range.collapse(caretAtStart);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+      }
+    });
+  }, []);
+
   const deleteBlock = useCallback(
     (bid: string) => {
-      const target = blocks.find((b) => b.id === bid);
+      const target = blocksRef.current.find((b) => b.id === bid);
       if (target?.attachmentId) pendingOrphanRef.current.push(target.attachmentId);
-      if (target?.type === 'mediaGallery') (target.gallery?.items || []).forEach((it) => pendingOrphanRef.current.push(it.attachmentId));
-      setBlocks((prev) => {
-        const next = prev.filter((b) => b.id !== bid);
-        return next.length > 0 ? next : [createBlock('paragraph')];
-      });
+      if (target?.type === 'mediaGallery') {
+        (target.gallery?.items || []).forEach((it) => pendingOrphanRef.current.push(it.attachmentId));
+      }
+      setBlocks((prev) => unifyParagraphBlocks(prev.filter((b) => b.id !== bid)));
+      selectionAnchorRef.current = null;
     },
-    [blocks]
+    []
   );
 
-  const moveBlock = useCallback((bid: string, dir: -1 | 1) => {
-    setBlocks((prev) => {
-      const idx = prev.findIndex((b) => b.id === bid);
-      const target = idx + dir;
-      if (idx === -1 || target < 0 || target >= prev.length) return prev;
-      const next = [...prev];
-      [next[idx], next[target]] = [next[target], next[idx]];
-      return next;
-    });
-  }, []);
+  // Insert one or more elements at the exact cursor location inside text (splitting
+  // the paragraph with spacing above & below), or right after the active element.
+  const insertBlocksAtAnchor = useCallback(
+    (
+      newBlocks: NoteBlock[],
+      opts?: {
+        anchor?: CursorSplitAnchor | null;
+        fallbackBlockId?: string | null;
+        atEnd?: boolean;
+        focusMode?: 'new' | 'after';
+      }
+    ) => {
+      if (!newBlocks.length) return;
+      const prev = blocksRef.current;
+      const anchor = opts?.anchor !== undefined ? opts.anchor : selectionAnchorRef.current;
+      const fallbackId = opts?.fallbackBlockId !== undefined ? opts.fallbackBlockId : lastActiveBlockIdRef.current;
+      const focusMode = opts?.focusMode ?? 'new';
+      const firstNew = newBlocks[0];
+      const lastNew = newBlocks[newBlocks.length - 1];
 
-  // Insert a new block below the currently selected (last active) block. When
-  // none is selected it falls back to appending at the very end.
-  const insertAfterActive = useCallback((newBlock: NoteBlock) => {
-    setBlocks((prev) => {
-      const activeId = lastActiveBlockIdRef.current;
-      const idx = activeId ? prev.findIndex((b) => b.id === activeId) : -1;
-      if (idx === -1) return [...prev, newBlock];
-      const next = [...prev];
-      next.splice(idx + 1, 0, newBlock);
-      return next;
-    });
-    setActiveBlockId(newBlock.id);
-    lastActiveBlockIdRef.current = newBlock.id;
-  }, []);
+      let next: NoteBlock[];
+      let afterParagraphCandidate: NoteBlock | null = null;
 
-  const focusRichBlock = useCallback((blockId: string) => {
-    requestAnimationFrame(() => {
-      const target = document.querySelector<HTMLElement>(
-        `[data-block-id="${blockId}"] [data-rich-editor="true"], [data-block-id="${blockId}"] textarea`
-      );
-      target?.focus();
-    });
-  }, []);
+      if (opts?.atEnd) {
+        const isOnlyEmpty =
+          prev.length === 1 && prev[0].type === 'paragraph' && prev[0].text.trim() === '';
+        next = isOnlyEmpty ? [...newBlocks] : [...prev, ...newBlocks];
+      } else {
+        const anchorIdx = anchor ? prev.findIndex((b) => b.id === anchor.blockId) : -1;
+        if (anchorIdx !== -1 && prev[anchorIdx].type === 'paragraph') {
+          const cleanBefore = anchor!.beforeMd.replace(/[ \t]+$/g, '').replace(/\n+$/g, '');
+          const cleanAfter = anchor!.afterMd.replace(/^[ \t]+/g, '').replace(/^\n+/g, '');
+          const replacement: NoteBlock[] = [];
+          if (cleanBefore !== '') {
+            replacement.push({ ...prev[anchorIdx], text: cleanBefore });
+          }
+          replacement.push(...newBlocks);
+          if (cleanAfter !== '') {
+            afterParagraphCandidate = createBlock('paragraph', { text: cleanAfter });
+            replacement.push(afterParagraphCandidate);
+          }
+          next = [...prev];
+          next.splice(anchorIdx, 1, ...replacement);
+        } else {
+          const isOnlyEmpty =
+            prev.length === 1 && prev[0].type === 'paragraph' && prev[0].text.trim() === '';
+          if (isOnlyEmpty) {
+            next = [...newBlocks];
+          } else {
+            const fIdx = fallbackId ? prev.findIndex((b) => b.id === fallbackId) : -1;
+            next = [...prev];
+            if (fIdx !== -1) {
+              next.splice(fIdx + 1, 0, ...newBlocks);
+            } else {
+              next.push(...newBlocks);
+            }
+          }
+        }
+      }
+
+      // Ensure an editable paragraph exists right after non-text widgets or at the bottom
+      const lastInsertedIdx = next.findIndex((b) => b.id === lastNew.id);
+      if (lastInsertedIdx !== -1) {
+        const nextAfter = next[lastInsertedIdx + 1];
+        if (focusMode === 'after' && (!nextAfter || nextAfter.type !== 'paragraph')) {
+          afterParagraphCandidate = createBlock('paragraph');
+          next.splice(lastInsertedIdx + 1, 0, afterParagraphCandidate);
+        }
+      }
+      if (next.length === 0 || next[next.length - 1].type !== 'paragraph') {
+        const trailing = createBlock('paragraph');
+        if (!afterParagraphCandidate) afterParagraphCandidate = trailing;
+        next.push(trailing);
+      }
+
+      const unified = unifyParagraphBlocks(next);
+      setBlocks(unified);
+      selectionAnchorRef.current = null;
+
+      if (focusMode === 'after') {
+        const afterIdx = unified.findIndex((b) => b.id === lastNew.id) + 1;
+        const focusTarget = unified[afterIdx] || unified[unified.length - 1];
+        if (focusTarget) {
+          setActiveBlockId(focusTarget.id);
+          lastActiveBlockIdRef.current = focusTarget.id;
+          focusBlockTarget(focusTarget.id, true);
+        }
+      } else {
+        setActiveBlockId(firstNew.id);
+        lastActiveBlockIdRef.current = firstNew.id;
+        focusBlockTarget(firstNew.id, false);
+      }
+    },
+    [focusBlockTarget]
+  );
 
   const insertBlock = useCallback(
     (type: NoteBlock['type'], overrides?: Partial<NoteBlock>, opts?: { atEnd?: boolean }) => {
-      const newBlock = createBlock(type, overrides);
-      if (opts?.atEnd) {
-        setBlocks((prev) => [...prev, newBlock]);
-        setActiveBlockId(newBlock.id);
-        lastActiveBlockIdRef.current = newBlock.id;
-      } else {
-        insertAfterActive(newBlock);
+      if (type === 'paragraph' && !opts?.atEnd) {
+        const anchor = selectionAnchorRef.current;
+        const prev = blocksRef.current;
+        const anchorIdx = anchor ? prev.findIndex((b) => b.id === anchor.blockId) : -1;
+
+        if (anchorIdx !== -1 && prev[anchorIdx].type === 'paragraph') {
+          // Insert one clean line space right at the cursor inside the unified text
+          const richRoot = document.querySelector<HTMLElement>(
+            `[data-block-id="${prev[anchorIdx].id}"] [data-rich-editor="true"]`
+          );
+          const sel = window.getSelection();
+          if (richRoot && sel && sel.rangeCount > 0 && richRoot.contains(sel.getRangeAt(0).startContainer)) {
+            const range = sel.getRangeAt(0);
+            if (!range.collapsed) range.deleteContents();
+            const br1 = document.createElement('br');
+            const br2 = document.createElement('br');
+            range.insertNode(br2);
+            range.insertNode(br1);
+            const nextRange = document.createRange();
+            nextRange.setStartAfter(br2);
+            nextRange.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(nextRange);
+            richRoot.focus();
+            richRoot.dispatchEvent(new Event('input', { bubbles: true }));
+            return;
+          }
+          const cleanBefore = anchor!.beforeMd.replace(/[ \t]+$/g, '').replace(/\n+$/g, '');
+          const cleanAfter = anchor!.afterMd.replace(/^[ \t]+/g, '').replace(/^\n+/g, '');
+          const joined = cleanBefore ? `${cleanBefore}\n\n${cleanAfter}` : cleanAfter;
+          setBlocks((cur) => cur.map((b) => (b.id === prev[anchorIdx].id ? { ...b, text: joined } : b)));
+          focusBlockTarget(prev[anchorIdx].id, false);
+          return;
+        }
+
+        // If inside a non-paragraph block, focus or create a paragraph right below it
+        const fIdx = lastActiveBlockIdRef.current
+          ? prev.findIndex((b) => b.id === lastActiveBlockIdRef.current)
+          : prev.length - 1;
+        const nextBlock = fIdx !== -1 ? prev[fIdx + 1] : undefined;
+        if (nextBlock && nextBlock.type === 'paragraph') {
+          setActiveBlockId(nextBlock.id);
+          lastActiveBlockIdRef.current = nextBlock.id;
+          focusBlockTarget(nextBlock.id, true);
+          return;
+        }
+        const created = createBlock('paragraph', overrides);
+        insertBlocksAtAnchor([created], { focusMode: 'new' });
+        return;
       }
-      focusRichBlock(newBlock.id);
+
+      const newBlock = createBlock(type, overrides);
+      const focusMode = type === 'divider' || type === 'media' || type === 'mediaGallery' ? 'after' : 'new';
+      insertBlocksAtAnchor([newBlock], { atEnd: opts?.atEnd, focusMode });
     },
-    [insertAfterActive, focusRichBlock]
+    [focusBlockTarget, insertBlocksAtAnchor]
   );
 
-  // Insert a whole list of blocks right below the last active block.
-  const insertBlocksAfterActive = useCallback((newBlocks: NoteBlock[]) => {
-    if (!newBlocks.length) return;
-    setBlocks((prev) => {
-      const activeId = lastActiveBlockIdRef.current;
-      const idx = activeId ? prev.findIndex((b) => b.id === activeId) : -1;
-      if (idx === -1) return [...prev, ...newBlocks];
-      const next = [...prev];
-      next.splice(idx + 1, 0, ...newBlocks);
-      return next;
-    });
-    const last = newBlocks[newBlocks.length - 1];
-    setActiveBlockId(last.id);
-    lastActiveBlockIdRef.current = last.id;
-  }, []);
-
-  // Import pasted text as one paragraph block per line, below the active block.
+  // Import pasted text as unified text right at the saved cursor position
   const handleImportText = useCallback(() => {
-    const lines = importText
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    const newBlocks = lines.map((text) => createBlock('paragraph', { text }));
-    insertBlocksAfterActive(newBlocks.length ? newBlocks : [createBlock('paragraph')]);
+    const cleanedImport = importText.replace(/\r\n/g, '\n').trim();
+    if (!cleanedImport) {
+      setImportText('');
+      setImportOpen(false);
+      return;
+    }
+
+    const saved = pendingInsertRef.current;
+    pendingInsertRef.current = null;
+    const anchor = saved?.anchor ?? selectionAnchorRef.current;
+    const prev = blocksRef.current;
+    const anchorIdx = anchor ? prev.findIndex((b) => b.id === anchor.blockId) : -1;
+
+    if (anchorIdx !== -1 && prev[anchorIdx].type === 'paragraph') {
+      const cleanBefore = anchor!.beforeMd.replace(/[ \t]+$/g, '').replace(/\n+$/g, '');
+      const cleanAfter = anchor!.afterMd.replace(/^[ \t]+/g, '').replace(/^\n+/g, '');
+      const parts: string[] = [];
+      if (cleanBefore) parts.push(cleanBefore);
+      parts.push(cleanedImport);
+      if (cleanAfter) parts.push(cleanAfter);
+      const merged = parts.join('\n\n');
+      setBlocks((cur) =>
+        unifyParagraphBlocks(cur.map((b) => (b.id === prev[anchorIdx].id ? { ...b, text: merged } : b)))
+      );
+      selectionAnchorRef.current = null;
+      focusBlockTarget(prev[anchorIdx].id, false);
+    } else {
+      const newPara = createBlock('paragraph', { text: cleanedImport });
+      insertBlocksAtAnchor([newPara], {
+        anchor,
+        fallbackBlockId: saved?.blockId ?? lastActiveBlockIdRef.current,
+        focusMode: 'new',
+      });
+    }
+
     setImportText('');
     setImportOpen(false);
-  }, [importText, insertBlocksAfterActive]);
+  }, [importText, focusBlockTarget, insertBlocksAtAnchor]);
+
+  // Insert OCR text extracted from an image right at the saved cursor position or below the source block
+  const handleInsertExtractedText = useCallback(
+    (rawText: string) => {
+      const cleanedText = rawText.replace(/\r\n/g, '\n').trim();
+      if (!cleanedText) return;
+
+      const saved = pendingInsertRef.current;
+      pendingInsertRef.current = null;
+      const anchor = saved?.anchor ?? selectionAnchorRef.current;
+      const prev = blocksRef.current;
+      const anchorIdx = anchor ? prev.findIndex((b) => b.id === anchor.blockId) : -1;
+
+      if (anchorIdx !== -1 && prev[anchorIdx].type === 'paragraph') {
+        const cleanBefore = anchor!.beforeMd.replace(/[ \t]+$/g, '').replace(/\n+$/g, '');
+        const cleanAfter = anchor!.afterMd.replace(/^[ \t]+/g, '').replace(/^\n+/g, '');
+        const parts: string[] = [];
+        if (cleanBefore) parts.push(cleanBefore);
+        parts.push(cleanedText);
+        if (cleanAfter) parts.push(cleanAfter);
+        const merged = parts.join('\n\n');
+        setBlocks((cur) =>
+          unifyParagraphBlocks(cur.map((b) => (b.id === prev[anchorIdx].id ? { ...b, text: merged } : b)))
+        );
+        selectionAnchorRef.current = null;
+        focusBlockTarget(prev[anchorIdx].id, false);
+      } else {
+        const newPara = createBlock('paragraph', { text: cleanedText });
+        insertBlocksAtAnchor([newPara], {
+          anchor,
+          fallbackBlockId: saved?.blockId ?? lastActiveBlockIdRef.current,
+          focusMode: 'new',
+        });
+      }
+    },
+    [focusBlockTarget, insertBlocksAtAnchor]
+  );
 
   const runCommand = useCallback(
     (bid: string, command: string) => {
-      if (command === 'insert_after') {
-        const created = createBlock('paragraph');
-        setBlocks((prev) => {
-          const idx = prev.findIndex((b) => b.id === bid);
-          if (idx === -1) return prev;
-          const next = [...prev];
+      const prev = blocksRef.current;
+      const idx = prev.findIndex((b) => b.id === bid);
+      if (idx === -1) return;
+
+      if (command === 'unwrap_to_paragraph') {
+        const next = prev.map((b) =>
+          b.id === bid ? { ...b, type: 'paragraph' as const, level: undefined } : b
+        );
+        const unified = unifyParagraphBlocks(next);
+        setBlocks(unified);
+        const target = unified[Math.max(0, idx - 1)] || unified[0];
+        if (target) {
+          setActiveBlockId(target.id);
+          lastActiveBlockIdRef.current = target.id;
+          focusBlockTarget(target.id, false);
+        }
+        return;
+      }
+
+      if (command === 'exit_heading') {
+        const curBlock = prev[idx];
+        const anchor = selectionAnchorRef.current;
+        let headText = curBlock.text;
+        let tailText = '';
+        if (anchor && anchor.blockId === bid) {
+          headText = anchor.beforeMd.replace(/\n+$/g, '');
+          tailText = anchor.afterMd.replace(/^\n+/g, '');
+        }
+        const next = prev.map((b) => (b.id === bid ? { ...b, text: headText } : b));
+        const nextAfter = next[idx + 1];
+        let targetId: string;
+        if (nextAfter && nextAfter.type === 'paragraph') {
+          if (tailText) {
+            const sep = nextAfter.text ? '\n' : '';
+            next[idx + 1] = { ...nextAfter, text: `${tailText}${sep}${nextAfter.text}` };
+          }
+          targetId = nextAfter.id;
+        } else {
+          const created = createBlock('paragraph', { text: tailText });
           next.splice(idx + 1, 0, created);
-          return next;
-        });
-        setActiveBlockId(created.id);
-        lastActiveBlockIdRef.current = created.id;
-        focusRichBlock(created.id);
+          targetId = created.id;
+        }
+        const unified = unifyParagraphBlocks(next);
+        setBlocks(unified);
+        selectionAnchorRef.current = null;
+        setActiveBlockId(targetId);
+        lastActiveBlockIdRef.current = targetId;
+        focusBlockTarget(targetId, true);
         return;
       }
 
       if (command === 'merge_up') {
-        let prevFocusId: string | null = null;
-        setBlocks((prev) => {
-          const idx = prev.findIndex((b) => b.id === bid);
-          // Never delete the only block, and never merge into a non-text block
-          if (idx <= 0) return prev;
-          const above = prev[idx - 1];
-          if (above.type === 'media' || above.type === 'divider' || above.type === 'checklist') return prev;
-          prevFocusId = above.id;
+        if (idx <= 0) return;
+        const above = prev[idx - 1];
+        if (above.type === 'divider') {
           const next = [...prev];
-          next.splice(idx, 1);
-          return next;
-        });
-        if (prevFocusId) {
-          focusRichBlock(prevFocusId);
+          next.splice(idx - 1, 1);
+          const unified = unifyParagraphBlocks(next);
+          setBlocks(unified);
+          const target = unified[Math.max(0, idx - 2)] || unified[0];
+          if (target) {
+            setActiveBlockId(target.id);
+            lastActiveBlockIdRef.current = target.id;
+            focusBlockTarget(target.id, false);
+          }
+          return;
+        }
+        if (above.type === 'heading' || above.type === 'quote' || above.type === 'callout' || above.type === 'code' || above.type === 'math') {
+          const next = [...prev];
+          if (prev[idx].text === '' && idx < prev.length - 1) {
+            next.splice(idx, 1);
+          }
+          setBlocks(unifyParagraphBlocks(next));
+          setActiveBlockId(above.id);
+          lastActiveBlockIdRef.current = above.id;
+          focusBlockTarget(above.id, false);
         }
       }
     },
-    [focusRichBlock]
+    [focusBlockTarget]
   );
 
-  // Unified toolbar action: pick files and add them as a single media block
-  // (one file) or a paginated gallery block (several files).
+  // Unified toolbar action: pick files and insert at the cursor position
   const handleAddMedia = useCallback(async () => {
+    const anchorSnap = selectionAnchorRef.current;
+    const blockSnap = lastActiveBlockIdRef.current;
     const files = await pickMediaFiles(true);
     if (!files.length) return;
     const controller = new AbortController();
@@ -895,11 +1369,14 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     try {
       const uploaded = await uploadMediaFiles(files, (p) => setUploadProgress(p), controller.signal);
       setAttachments((prev) => [...prev, ...uploaded]);
-      // Always insert a gallery so more media can be added later.
       const created = createBlock('mediaGallery', {
         gallery: { items: uploaded.map((u) => ({ attachmentId: u.id })) },
       });
-      insertAfterActive(created);
+      insertBlocksAtAnchor([created], {
+        anchor: anchorSnap,
+        fallbackBlockId: blockSnap,
+        focusMode: 'after',
+      });
       setTimeout(() => setUploadProgress(null), 1800);
     } catch (err: any) {
       if (err?.name === 'AbortError') return;
@@ -918,10 +1395,12 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     } finally {
       uploadAbortRef.current = null;
     }
-  }, []);
+  }, [insertBlocksAtAnchor]);
 
   const handlePickMedia = useCallback(
     async (bid?: string) => {
+      const anchorSnap = selectionAnchorRef.current;
+      const blockSnap = lastActiveBlockIdRef.current;
       const files = await pickMediaFiles(false);
       const file = files[0];
       if (!file) return;
@@ -931,12 +1410,16 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         const uploaded = (await uploadMediaFiles([file], (p) => setUploadProgress(p), controller.signal))[0];
         setAttachments((prev) => [...prev, uploaded]);
         if (bid) {
-          const old = blocks.find((b) => b.id === bid);
+          const old = blocksRef.current.find((b) => b.id === bid);
           if (old?.attachmentId && old.attachmentId !== uploaded.id) pendingOrphanRef.current.push(old.attachmentId);
           setBlocks((prev) => prev.map((b) => (b.id === bid ? { ...b, type: 'media' as const, attachmentId: uploaded.id } : b)));
         } else {
           const created = createBlock('media', { attachmentId: uploaded.id });
-          insertAfterActive(created);
+          insertBlocksAtAnchor([created], {
+            anchor: anchorSnap,
+            fallbackBlockId: blockSnap,
+            focusMode: 'after',
+          });
         }
         setTimeout(() => setUploadProgress(null), 1800);
       } catch (err: any) {
@@ -957,7 +1440,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         uploadAbortRef.current = null;
       }
     },
-    [blocks]
+    [insertBlocksAtAnchor]
   );
 
   // Append uploaded files to an existing gallery block
@@ -1006,7 +1489,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     try {
       const uploaded = (await uploadMediaFiles([file], (p) => setUploadProgress(p), controller.signal))[0];
       setAttachments((prev) => [...prev, uploaded]);
-      const oldBlock = blocks.find((b) => b.id === bid);
+      const oldBlock = blocksRef.current.find((b) => b.id === bid);
       const oldId = oldBlock?.gallery?.items?.[index]?.attachmentId;
       if (oldId && oldId !== uploaded.id) pendingOrphanRef.current.push(oldId);
       setBlocks((prev) =>
@@ -1039,22 +1522,19 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     } finally {
       uploadAbortRef.current = null;
     }
-  }, [blocks]);
+  }, []);
 
   // Remove a gallery item at an index and orphan its attachment
-  const handleRemoveGalleryItem = useCallback(
-    (bid: string, index: number) => {
-      const oldBlock = blocks.find((b) => b.id === bid);
-      const oldId = oldBlock?.gallery?.items?.[index]?.attachmentId;
-      if (oldId) pendingOrphanRef.current.push(oldId);
-      setBlocks((prev) =>
-        prev.map((b) =>
-          b.id === bid ? { ...b, gallery: { items: (b.gallery?.items || []).filter((_, i) => i !== index) } } : b
-        )
-      );
-    },
-    [blocks]
-  );
+  const handleRemoveGalleryItem = useCallback((bid: string, index: number) => {
+    const oldBlock = blocksRef.current.find((b) => b.id === bid);
+    const oldId = oldBlock?.gallery?.items?.[index]?.attachmentId;
+    if (oldId) pendingOrphanRef.current.push(oldId);
+    setBlocks((prev) =>
+      prev.map((b) =>
+        b.id === bid ? { ...b, gallery: { items: (b.gallery?.items || []).filter((_, i) => i !== index) } } : b
+      )
+    );
+  }, []);
 
   const addTag = () => {
     const t = tagInput.trim();
@@ -1107,7 +1587,13 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       );
       setAttachments((prev) => [...prev, uploaded]);
       const created = createBlock('media', { attachmentId: uploaded.id });
-      insertAfterActive(created);
+      const saved = pendingInsertRef.current;
+      pendingInsertRef.current = null;
+      insertBlocksAtAnchor([created], {
+        anchor: saved?.anchor ?? selectionAnchorRef.current,
+        fallbackBlockId: saved?.blockId ?? lastActiveBlockIdRef.current,
+        focusMode: 'after',
+      });
       setTimeout(() => setUploadProgress(null), 1800);
     } catch (err: any) {
       setError(err.message || 'خطا در بارگذاری فایل صوتی');
@@ -1127,6 +1613,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   const startRecording = async () => {
     if (isRecording) return;
+    pendingInsertRef.current = {
+      anchor: selectionAnchorRef.current,
+      blockId: lastActiveBlockIdRef.current,
+    };
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const mime =
@@ -1215,35 +1705,51 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   };
 
   const restoreRevision = async (revId: string) => {
-    if (!noteId) return;
+    const targetNoteId = noteId;
+    if (!targetNoteId || savingRef.current) return;
+    const sessionAtStart = sessionIdRef.current;
+    savingRef.current = true;
+    setSaving(true);
+    setError(null);
     try {
-      const restored = await api.restoreRevision(noteId, revId);
+      const restored = await api.restoreRevision(targetNoteId, revId);
+      if (!isOpenRef.current || sessionIdRef.current !== sessionAtStart) {
+        await onSaved(restored, false, 'ذخیره خودکار');
+        return;
+      }
       initFromNote(restored);
-      setRevisions(await api.getRevisions(noteId));
-      await onSaved(restored, false);
+      const updatedRevs = await api.getRevisions(targetNoteId).catch(() => []);
+      if (isOpenRef.current && sessionIdRef.current === sessionAtStart) {
+        setRevisions(updatedRevs);
+      }
+      await onSaved(restored, false, 'بازگردانی نسخه');
     } catch (err: any) {
-      setError(err.message || 'خطا در بازگردانی نسخه');
+      if (isOpenRef.current && sessionIdRef.current === sessionAtStart) {
+        setError(err.message || 'خطا در بازگردانی نسخه');
+      }
+    } finally {
+      if (sessionIdRef.current === sessionAtStart) {
+        savingRef.current = false;
+        setSaving(false);
+      }
     }
   };
 
-  const handleDrop = useCallback(
-    (e: React.DragEvent) => {
-      e.preventDefault();
-      const bid = e.dataTransfer.getData('text/block-id');
-      setBlocks((prev) => {
-        const from = prev.findIndex((b) => b.id === bid);
-        if (from === -1 || draggedIndex === null || from === draggedIndex) return prev;
-        const next = [...prev];
-        const [moved] = next.splice(from, 1);
-        next.splice(draggedIndex, 0, moved);
-        return next;
-      });
-      setDraggedIndex(null);
-    },
-    [draggedIndex]
-  );
-
-  const blockCount = blocks.length;
+  const handleCanvasBottomClick = useCallback(() => {
+    const cur = blocksRef.current;
+    const last = cur[cur.length - 1];
+    if (last && last.type === 'paragraph') {
+      setActiveBlockId(last.id);
+      lastActiveBlockIdRef.current = last.id;
+      focusBlockTarget(last.id, false);
+    } else {
+      const created = createBlock('paragraph');
+      setBlocks((prev) => [...prev, created]);
+      setActiveBlockId(created.id);
+      lastActiveBlockIdRef.current = created.id;
+      focusBlockTarget(created.id, true);
+    }
+  }, [focusBlockTarget]);
 
   if (!isOpen) return null;
 
@@ -1458,7 +1964,21 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
               onInsertBlock={insertBlock}
               onAddMedia={handleAddMedia}
               onRecord={startRecording}
-              onImportText={() => setImportOpen(true)}
+              onImportText={() => {
+                pendingInsertRef.current = {
+                  anchor: selectionAnchorRef.current,
+                  blockId: lastActiveBlockIdRef.current,
+                };
+                setImportOpen(true);
+              }}
+              onImageToText={() => {
+                pendingInsertRef.current = {
+                  anchor: selectionAnchorRef.current,
+                  blockId: lastActiveBlockIdRef.current,
+                };
+                setImageToTextSource(null);
+                setImageToTextOpen(true);
+              }}
               activeMarks={activeMarks}
               highlightColor={highlightColor}
               onSelectHighlightColor={handleSelectHighlightColor}
@@ -1559,7 +2079,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                             ? 'bg-[#4A6D22] text-white shadow-xs'
                             : 'bg-[#EDEEEB] dark:bg-[#12140E] text-[#5E6258] dark:text-[#8F9285] hover:bg-black/5 dark:hover:bg-white/10'
                         }`}
-                        title="فقط نمایش بلوک‌های شامل عبارت جستجو"
+                        title="فقط نمایش بخش‌های شامل عبارت جستجو"
                       >
                         <Filter className="w-3.5 h-3.5" />
                         <span className="hidden md:inline">فقط نتایج</span>
@@ -1585,20 +2105,21 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
               </div>
             )}
 
-            <div ref={blocksContainerRef} className="space-y-1.5 pb-24" onDragOver={(e) => e.preventDefault()} onDrop={handleDrop}>
+            <div ref={blocksContainerRef} className="space-y-2.5 pb-12">
               {displayedBlocks.map((block, idx) => {
                 const isMatched = Boolean(searchQuery.trim() && blockMatchesQuery(block, searchQuery));
                 const isActiveMatch = Boolean(searchQuery.trim() && activeMatchBlockId === block.id);
+                const isFirstAndEmpty =
+                  idx === 0 && displayedBlocks.length === 1 && block.type === 'paragraph' && !block.text;
                 return (
                   <div
                     key={block.id}
                     id={`editor-block-${block.id}`}
                     data-block-id={block.id}
-                    onDragEnter={() => setDraggedIndex(idx)}
                     className={`transition-all duration-200 rounded-2xl ${
-                      isActiveMatch
+                      isActiveMatch && block.type !== 'paragraph'
                         ? 'ring-2 ring-[#4A6D22] bg-[#EDF5E0] dark:bg-[#232F1A] p-1.5 shadow-md'
-                        : isMatched
+                        : isMatched && block.type !== 'paragraph'
                         ? 'bg-[#F5F8F0]/70 dark:bg-[#1E2618]/50 p-1'
                         : ''
                     }`}
@@ -1609,19 +2130,23 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                       commandExecutor={runCommand}
                       onUpdate={updateBlock}
                       onDelete={deleteBlock}
-                      onMove={moveBlock}
                       onPickMedia={handlePickMedia}
                       onZoomImage={(url) => setZoomedImage(url)}
                       onAddGalleryItems={handleAddGalleryItems}
                       onReplaceGalleryItem={handleReplaceGalleryItem}
                       onRemoveGalleryItem={handleRemoveGalleryItem}
+                      onExtractImageText={(url, name, blockId) => {
+                        pendingInsertRef.current = {
+                          anchor: null,
+                          blockId: blockId || lastActiveBlockIdRef.current,
+                        };
+                        setImageToTextSource({ url, name });
+                        setImageToTextOpen(true);
+                      }}
                       active={activeBlockId === block.id}
                       searchQuery={searchQuery}
+                      showPlaceholder={isFirstAndEmpty}
                       onActivateChange={(isActive) => {
-                        // Keep the anchor even on blur: by the time the toolbar
-                        // button is clicked the active block has blurred, so the
-                        // blur callback (with this block's id) is what preserves
-                        // which block a new block should be inserted below.
                         lastActiveBlockIdRef.current = block.id;
                         setActiveBlockId(isActive ? block.id : null);
                       }}
@@ -1630,15 +2155,11 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                 );
               })}
 
-              {/* Inline add button at the end */}
-              <button
-                type="button"
-                onClick={() => insertBlock('paragraph', undefined, { atEnd: true })}
-                className="w-full py-3 rounded-2xl border-2 border-dashed border-[#E1E4D5] dark:border-[#43493E] text-[#8F9285] hover:text-[#4A6D22] hover:border-[#D0E8B2] dark:hover:text-[#D0E8B2] text-xs font-bold flex items-center justify-center gap-2 transition-colors"
-              >
-                <Plus className="w-4 h-4" />
-                بلوک جدید
-              </button>
+              {/* Seamless empty canvas area so clicking anywhere below continues typing */}
+              <div
+                onClick={handleCanvasBottomClick}
+                className="min-h-[28vh] w-full cursor-text"
+              />
             </div>
           </div>
 
@@ -1666,7 +2187,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                 data-native-undo="true"
                 value={importText}
                 onChange={(e) => setImportText(e.target.value)}
-                placeholder="متن را اینجا بچسبانید... هر خط یک بلوک جدا می‌شود"
+                placeholder="متن را اینجا بچسبانید... به صورت یکپارچه در محل مکان‌نما درج می‌شود"
                 dir="auto"
                 className="w-full h-40 p-3 rounded-xl bg-white dark:bg-[#12140E] border border-[#E1E4D5] dark:border-[#43493E] text-xs text-[#1A1C16] dark:text-[#E2E3DC] outline-none focus:border-[#4A6D22] resize-y"
               />
@@ -1681,6 +2202,18 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             </div>
           </div>
         )}
+
+        {/* AI Image-to-Text Modal */}
+        <ImageToTextModal
+          isOpen={imageToTextOpen}
+          initialImageUrl={imageToTextSource?.url}
+          initialImageName={imageToTextSource?.name}
+          onClose={() => {
+            setImageToTextOpen(false);
+            setImageToTextSource(null);
+          }}
+          onInsertText={handleInsertExtractedText}
+        />
 
         {/* Side settings / history panel — a slide-over on small screens, a dedicated column on desktop */}
         {activePanel && (
@@ -2001,7 +2534,7 @@ const AttachmentsPanel: React.FC<{
       <Plus className="w-4 h-4" /> افزودن فایل
     </button>
     {attachments.length === 0 ? (
-      <p className="text-[10px] text-[#8F9285] text-center py-4">هنوز فایلی اضافه نشده است. در حالت ویرایش از دکمه + روی بلوک رسانه استفاده کنید.</p>
+      <p className="text-[10px] text-[#8F9285] text-center py-4">هنوز فایلی اضافه نشده است. در حالت ویرایش از دکمه افزودن رسانه در نوار ابزار استفاده کنید.</p>
     ) : (
       attachments.map((att) => (
         <div key={att.id} className="flex items-center gap-2.5 p-2.5 rounded-2xl bg-[#EDEEEB] dark:bg-[#1C1C17]">
@@ -2045,19 +2578,18 @@ const HistoryPanel: React.FC<{ loading: boolean; revisions: NoteRevision[]; onRe
       <p className="text-[10px] text-[#8F9285] text-center py-4">هنوز نسخه‌ای ثبت نشده است. با هر ذخیره، یک نسخه ایجاد می‌شود.</p>
     ) : (
       <div className="space-y-1.5">
-        {revisions.map((rev, i) => (
+        {revisions.map((rev) => (
           <div key={rev.revisionId} className="flex items-center gap-2 p-2.5 rounded-2xl bg-[#EDEEEB] dark:bg-[#1C1C17]">
             <div className="min-w-0 flex-1">
               <div className="text-[10px] font-bold text-[#1A1C16] dark:text-[#E2E3DC] truncate">{rev.title || 'بدون عنوان'}</div>
               <div className="text-[9px] text-[#8F9285]">
                 {new Date(rev.savedAt).toLocaleString('fa-IR')} · {rev.wordCount} کلمه
+                {rev.reason ? ` · ${rev.reason}` : ''}
               </div>
             </div>
-            {i !== 0 && (
-              <button type="button" onClick={() => onRestore(rev.revisionId)} className="px-2.5 py-1.5 rounded-lg bg-[#4A6D22] text-white text-[10px] font-bold hover:bg-[#3d5a1c]">
-                بازگردانی
-              </button>
-            )}
+            <button type="button" onClick={() => onRestore(rev.revisionId)} className="px-2.5 py-1.5 rounded-lg bg-[#4A6D22] text-white text-[10px] font-bold hover:bg-[#3d5a1c]">
+              بازگردانی
+            </button>
           </div>
         ))}
       </div>

@@ -116,9 +116,14 @@ export default function App() {
     setIsSlideshowOpen(true);
   };
 
+  const handleCloseEditor = useCallback(() => {
+    setIsEditorOpen(false);
+    setEditingNote(null);
+  }, []);
+
   // Register all App-level overlays, modals, and views with mobile back button stack
   useBackButton(isSidebarOpen, () => setIsSidebarOpen(false), 'app-sidebar');
-  useBackButton(isEditorOpen, () => setIsEditorOpen(false), 'app-editor');
+  useBackButton(isEditorOpen, handleCloseEditor, 'app-editor');
   useBackButton(isCategoryManagerOpen, () => setIsCategoryManagerOpen(false), 'app-category-manager');
   useBackButton(isBackupModalOpen, () => setIsBackupModalOpen(false), 'app-backup-modal');
   useBackButton(isAdvancedSearchOpen, () => setIsAdvancedSearchOpen(false), 'app-advanced-search');
@@ -953,22 +958,20 @@ export default function App() {
         note={editingNote}
         isOpen={isEditorOpen}
         initialMode={editorInitialMode}
-        onClose={() => {
-          setIsEditorOpen(false);
-          setEditingNote(null);
-        }}
+        onClose={handleCloseEditor}
         categories={categories}
         defaultCategoryId={selectedCategory || undefined}
         onSaved={async (savedNote, wasNew, reason) => {
-          if (wasNew) {
-            setNotes((prev) => [savedNote, ...prev]);
-          } else {
-            setNotes((prev) => prev.map((n) => (n.id === savedNote.id ? savedNote : n)));
-          }
-          // Manual saves close the editor; autosaves keep the user editing.
-          if (reason !== 'ذخیره خودکار') {
-            setIsEditorOpen(false);
-            setEditingNote(null);
+          setNotes((prev) => {
+            const exists = prev.some((n) => n.id === savedNote.id);
+            if (exists) {
+              return prev.map((n) => (n.id === savedNote.id ? savedNote : n));
+            }
+            return [savedNote, ...prev];
+          });
+          // Manual saves close the editor; autosaves and revision restores keep the user editing.
+          if (reason !== 'ذخیره خودکار' && reason !== 'بازگردانی نسخه') {
+            handleCloseEditor();
           }
         }}
         onDelete={(id, permanent) => handleDeleteNote(id, permanent ?? false)}

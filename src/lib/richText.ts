@@ -19,7 +19,7 @@ export const HIGHLIGHT_COLORS: Record<
     label: 'زرد',
     swatch: '#FEF08A',
     className:
-      'px-1 py-0.5 rounded bg-[#FEF08A] dark:bg-[#EAB308]/40 text-[#1A1C16] dark:text-[#FEF9C3] font-semibold border border-[#FACC15]/70 shadow-[0_1px_2px_rgba(0,0,0,0.04)]',
+      'px-1 py-[1px] rounded-[4px] bg-[#FEF08A]/90 dark:bg-[#EAB308]/35 text-[#1A1C16] dark:text-[#FEF9C3] font-semibold [box-decoration-break:clone]',
     printBg: '#FEF08A',
     printText: '#1A1C16',
     printBorder: '#FACC15',
@@ -29,7 +29,7 @@ export const HIGHLIGHT_COLORS: Record<
     label: 'سبز',
     swatch: '#BBF7D0',
     className:
-      'px-1 py-0.5 rounded bg-[#BBF7D0] dark:bg-[#16A34A]/35 text-[#14532D] dark:text-[#DCFCE7] font-semibold border border-[#4ADE80]/70 shadow-[0_1px_2px_rgba(0,0,0,0.04)]',
+      'px-1 py-[1px] rounded-[4px] bg-[#BBF7D0]/90 dark:bg-[#16A34A]/35 text-[#14532D] dark:text-[#DCFCE7] font-semibold [box-decoration-break:clone]',
     printBg: '#BBF7D0',
     printText: '#14532D',
     printBorder: '#4ADE80',
@@ -39,7 +39,7 @@ export const HIGHLIGHT_COLORS: Record<
     label: 'آبی',
     swatch: '#BAE6FD',
     className:
-      'px-1 py-0.5 rounded bg-[#BAE6FD] dark:bg-[#0284C7]/35 text-[#0C4A6E] dark:text-[#E0F2FE] font-semibold border border-[#38BDF8]/70 shadow-[0_1px_2px_rgba(0,0,0,0.04)]',
+      'px-1 py-[1px] rounded-[4px] bg-[#BAE6FD]/90 dark:bg-[#0284C7]/35 text-[#0C4A6E] dark:text-[#E0F2FE] font-semibold [box-decoration-break:clone]',
     printBg: '#BAE6FD',
     printText: '#0C4A6E',
     printBorder: '#38BDF8',
@@ -49,7 +49,7 @@ export const HIGHLIGHT_COLORS: Record<
     label: 'صورتی',
     swatch: '#FBCFE8',
     className:
-      'px-1 py-0.5 rounded bg-[#FBCFE8] dark:bg-[#DB2777]/35 text-[#831843] dark:text-[#FCE7F3] font-semibold border border-[#F472B6]/70 shadow-[0_1px_2px_rgba(0,0,0,0.04)]',
+      'px-1 py-[1px] rounded-[4px] bg-[#FBCFE8]/90 dark:bg-[#DB2777]/35 text-[#831843] dark:text-[#FCE7F3] font-semibold [box-decoration-break:clone]',
     printBg: '#FBCFE8',
     printText: '#831843',
     printBorder: '#F472B6',
@@ -77,7 +77,13 @@ export const RICH_MARK_CLASSES = {
     'rich-math-chip inline-flex items-center align-middle mx-0.5 px-1.5 py-0.5 rounded-lg bg-[#FAF2DE]/70 dark:bg-[#332A18]/80 hover:bg-[#FAF2DE] dark:hover:bg-[#332A18] border border-[#E8D497]/70 dark:border-[#574728] cursor-pointer select-none transition-colors',
   mathBlockChip:
     'rich-math-chip rich-math-block flex justify-center items-center my-1.5 p-2.5 rounded-2xl bg-black/5 dark:bg-white/5 hover:bg-black/[0.08] dark:hover:bg-white/[0.08] border border-[#E1E4D5] dark:border-[#43493E] cursor-pointer select-none transition-colors overflow-x-auto',
+  bulletList: 'list-disc ps-6 my-1 space-y-0.5',
+  orderedList: 'list-decimal ps-6 my-1 space-y-0.5',
+  listItem: 'leading-relaxed',
 } as const;
+
+export const BULLET_LINE_RE = /^[-*•]\s(.*)$/;
+export const ORDERED_LINE_RE = /^(\d+)[\.\)]\s(.*)$/;
 
 export function escapeHtml(str: string): string {
   return str
@@ -208,77 +214,138 @@ function renderEmphasisHtml(text: string): string {
   return materializeHtml(work, store);
 }
 
-export function markdownToEditorHtml(text: string, renderMath = true): string {
+function renderInlineLineHtml(line: string, renderMath: boolean): string {
+  if (!line) return '';
+
+  const trimmedLine = line.trim();
+  const isPureDisplayBlock =
+    (trimmedLine.startsWith('$$') && trimmedLine.endsWith('$$')) ||
+    (trimmedLine.startsWith('\\[') && trimmedLine.endsWith('\\]')) ||
+    (trimmedLine.startsWith('\\begin{') && trimmedLine.endsWith('}'));
+
+  if (renderMath && isPureDisplayBlock) {
+    return renderLatexToChipHtml(trimmedLine, true);
+  }
+
+  if (!renderMath) {
+    return escapeHtml(line);
+  }
+
+  const re = new RegExp(ATOMIC_PATTERN_MATH, 'g');
+  let out = '';
+  let lastIndex = 0;
+  let m: RegExpExecArray | null;
+
+  while ((m = re.exec(line)) !== null) {
+    if (m.index > lastIndex) {
+      out += renderEmphasisHtml(line.slice(lastIndex, m.index));
+    }
+
+    const token = m[0];
+    const isMathToken =
+      token.startsWith('$') || token.startsWith('\\') || /^\d+[\.\,]?\d*\s*\\/.test(token);
+
+    if (isMathToken) {
+      out += renderLatexToChipHtml(token, token.startsWith('$$') || token.startsWith('\\['));
+    } else if (token.startsWith('`')) {
+      out += `<code data-mark="code" class="${RICH_MARK_CLASSES.code}">${escapeHtml(token.slice(1, -1))}</code>`;
+    } else if (/^<mark(?:\s+data-color="([a-z]+)")?>/i.test(token)) {
+      const markMatch = token.match(/^<mark(?:\s+data-color="([a-z]+)")?>([\s\S]*?)<\/mark>$/i);
+      const colorId = getHighlightColorConfig(markMatch?.[1]).id;
+      const inner = markMatch?.[2] || '';
+      const colorCfg = HIGHLIGHT_COLORS[colorId];
+      out += `<mark data-mark="highlight" data-color="${colorId}" class="${colorCfg.className}">${renderEmphasisHtml(inner)}</mark>`;
+    } else if (token.startsWith('<code>')) {
+      const inner = token.replace(/^<code>|<\/code>$/gi, '');
+      out += `<code data-mark="code" class="${RICH_MARK_CLASSES.code}">${escapeHtml(inner)}</code>`;
+    } else if (token.startsWith('<u>')) {
+      const inner = token.replace(/^<u>|<\/u>$/gi, '');
+      out += `<u class="${RICH_MARK_CLASSES.underline}">${escapeHtml(inner)}</u>`;
+    } else if (token.startsWith('<del>') || token.startsWith('<s>')) {
+      const inner = token.replace(/^<(del|s)>|<\/(del|s)>$/gi, '');
+      out += `<del class="${RICH_MARK_CLASSES.strike}">${escapeHtml(inner)}</del>`;
+    }
+
+    lastIndex = re.lastIndex;
+  }
+
+  if (lastIndex < line.length) {
+    out += renderEmphasisHtml(line.slice(lastIndex));
+  }
+
+  return out;
+}
+
+export function markdownToEditorHtml(text: string, renderMath = true, renderLists = renderMath): string {
   if (!text) return '';
 
   const lines = text.split('\n');
-  const htmlLines = lines.map((line) => {
-    if (!line) return '';
+  type HtmlChunk =
+    | { kind: 'line'; html: string; isEmpty: boolean }
+    | { kind: 'ul'; items: string[] }
+    | { kind: 'ol'; items: string[] };
 
-    const trimmedLine = line.trim();
-    const isPureDisplayBlock =
-      (trimmedLine.startsWith('$$') && trimmedLine.endsWith('$$')) ||
-      (trimmedLine.startsWith('\\[') && trimmedLine.endsWith('\\]')) ||
-      (trimmedLine.startsWith('\\begin{') && trimmedLine.endsWith('}'));
+  const chunks: HtmlChunk[] = [];
 
-    if (renderMath && isPureDisplayBlock) {
-      return renderLatexToChipHtml(trimmedLine, true);
-    }
-
-    if (!renderMath) {
-      return escapeHtml(line);
-    }
-
-    const re = new RegExp(ATOMIC_PATTERN_MATH, 'g');
-    let out = '';
-    let lastIndex = 0;
-    let m: RegExpExecArray | null;
-
-    while ((m = re.exec(line)) !== null) {
-      if (m.index > lastIndex) {
-        out += renderEmphasisHtml(line.slice(lastIndex, m.index));
+  for (const line of lines) {
+    if (renderLists) {
+      const bMatch = line.match(BULLET_LINE_RE);
+      if (bMatch) {
+        const itemHtml = renderInlineLineHtml(bMatch[1], renderMath) || '<br>';
+        const last = chunks[chunks.length - 1];
+        if (last && last.kind === 'ul') last.items.push(itemHtml);
+        else chunks.push({ kind: 'ul', items: [itemHtml] });
+        continue;
       }
 
-      const token = m[0];
-      const isMathToken =
-        token.startsWith('$') || token.startsWith('\\') || /^\d+[\.\,]?\d*\s*\\/.test(token);
-
-      if (isMathToken) {
-        out += renderLatexToChipHtml(token, token.startsWith('$$') || token.startsWith('\\['));
-      } else if (token.startsWith('`')) {
-        out += `<code data-mark="code" class="${RICH_MARK_CLASSES.code}">${escapeHtml(token.slice(1, -1))}</code>`;
-      } else if (/^<mark(?:\s+data-color="([a-z]+)")?>/i.test(token)) {
-        const markMatch = token.match(/^<mark(?:\s+data-color="([a-z]+)")?>([\s\S]*?)<\/mark>$/i);
-        const colorId = getHighlightColorConfig(markMatch?.[1]).id;
-        const inner = markMatch?.[2] || '';
-        const colorCfg = HIGHLIGHT_COLORS[colorId];
-        out += `<mark data-mark="highlight" data-color="${colorId}" class="${colorCfg.className}">${renderEmphasisHtml(inner)}</mark>`;
-      } else if (token.startsWith('<code>')) {
-        const inner = token.replace(/^<code>|<\/code>$/gi, '');
-        out += `<code data-mark="code" class="${RICH_MARK_CLASSES.code}">${escapeHtml(inner)}</code>`;
-      } else if (token.startsWith('<u>')) {
-        const inner = token.replace(/^<u>|<\/u>$/gi, '');
-        out += `<u class="${RICH_MARK_CLASSES.underline}">${escapeHtml(inner)}</u>`;
-      } else if (token.startsWith('<del>') || token.startsWith('<s>')) {
-        const inner = token.replace(/^<(del|s)>|<\/(del|s)>$/gi, '');
-        out += `<del class="${RICH_MARK_CLASSES.strike}">${escapeHtml(inner)}</del>`;
+      const oMatch = line.match(ORDERED_LINE_RE);
+      if (oMatch) {
+        const itemHtml = renderInlineLineHtml(oMatch[2], renderMath) || '<br>';
+        const last = chunks[chunks.length - 1];
+        if (last && last.kind === 'ol') last.items.push(itemHtml);
+        else chunks.push({ kind: 'ol', items: [itemHtml] });
+        continue;
       }
-
-      lastIndex = re.lastIndex;
     }
 
-    if (lastIndex < line.length) {
-      out += renderEmphasisHtml(line.slice(lastIndex));
-    }
-
-    return out;
-  });
-
-  let joined = htmlLines.join('<br>');
-  if (text.endsWith('\n')) {
-    joined += '<br data-sentinel="true">';
+    chunks.push({
+      kind: 'line',
+      html: renderInlineLineHtml(line, renderMath),
+      isEmpty: line === '',
+    });
   }
-  return joined;
+
+  let out = '';
+  for (let i = 0; i < chunks.length; i++) {
+    const prev = i > 0 ? chunks[i - 1] : null;
+    const cur = chunks[i];
+    const isLast = i === chunks.length - 1;
+
+    if (cur.kind === 'ul' || cur.kind === 'ol') {
+      if (prev && prev.kind === 'line' && prev.isEmpty) {
+        out += '<br>';
+      }
+      const tag = cur.kind;
+      const listCls = cur.kind === 'ul' ? RICH_MARK_CLASSES.bulletList : RICH_MARK_CLASSES.orderedList;
+      const lis = cur.items
+        .map((html) => `<li dir="auto" class="${RICH_MARK_CLASSES.listItem}">${html}</li>`)
+        .join('');
+      out += `<${tag} dir="auto" class="${listCls}">${lis}</${tag}>`;
+    } else if (isLast && cur.isEmpty && chunks.length > 1) {
+      if (prev && (prev.kind === 'ul' || prev.kind === 'ol')) {
+        out += '\u200B<br data-sentinel="true">';
+      } else {
+        out += '<br><br data-sentinel="true">';
+      }
+    } else {
+      if (prev && prev.kind === 'line') {
+        out += '<br>';
+      }
+      out += cur.html;
+    }
+  }
+
+  return out;
 }
 
 type MarkDelimiter = {
@@ -321,6 +388,43 @@ function serializeChildren(node: Node): string {
     if (tag === 'BR') {
       if (el.getAttribute('data-sentinel') === 'true') continue;
       out += '\n';
+      continue;
+    }
+
+    if (tag === 'UL' || tag === 'OL') {
+      const isOrdered = tag === 'OL';
+      if (i > 0 && !out.endsWith('\n')) {
+        out += '\n';
+      }
+      const listItems = Array.from(el.children).filter(
+        (c) => c.tagName.toUpperCase() === 'LI'
+      );
+      const itemLines: string[] = [];
+      let orderIdx = 1;
+      for (const li of listItems) {
+        const liText = serializeChildren(li).replace(/\n+$/g, '');
+        if (isOrdered) {
+          itemLines.push(`${orderIdx}. ${liText}`);
+          orderIdx += 1;
+        } else {
+          itemLines.push(`- ${liText}`);
+        }
+      }
+      out += itemLines.join('\n');
+      if (i < children.length - 1) {
+        const nextChild = children[i + 1];
+        const isNextSentinel =
+          nextChild.nodeType === Node.ELEMENT_NODE &&
+          (nextChild as HTMLElement).getAttribute('data-sentinel') === 'true';
+        if (!isNextSentinel && !out.endsWith('\n')) {
+          out += '\n';
+        }
+      }
+      continue;
+    }
+
+    if (tag === 'LI') {
+      out += serializeChildren(el).replace(/\n+$/g, '');
       continue;
     }
 
@@ -526,6 +630,11 @@ export function getActiveMarksAtSelection(root: HTMLElement): {
 
   const marks = ['bold', 'italic', 'underline', 'strike', 'code', 'highlight'];
   while (node && node !== root) {
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const tag = (node as HTMLElement).tagName.toUpperCase();
+      if (tag === 'UL') active.add('bulletList');
+      if (tag === 'OL') active.add('orderedList');
+    }
     for (const m of marks) {
       if (matchesMarkTag(node, m)) {
         active.add(m);
@@ -547,6 +656,110 @@ const AUTO_PATTERNS: Array<{ regex: RegExp; mark: string | 'math' }> = [
   { regex: /`([^`\n]+)`$/, mark: 'code' },
   { regex: /\$([^$\n]+)\$$/, mark: 'math' },
 ];
+
+export function tryAutoConvertListPrefix(root: HTMLElement): boolean {
+  const sel = window.getSelection();
+  if (!sel || !sel.isCollapsed || sel.rangeCount === 0) return false;
+  const range = sel.getRangeAt(0);
+  const node = range.startContainer;
+  if (node.nodeType !== Node.TEXT_NODE || !root.contains(node)) return false;
+
+  // Must be directly inside root (not already inside LI, CODE, or other wrapper)
+  if (node.parentNode !== root) return false;
+
+  // Check if node is at the start of a visual line (first child or preceded immediately by BR, UL, OL)
+  const prev = node.previousSibling;
+  if (prev) {
+    if (prev.nodeType !== Node.ELEMENT_NODE) return false;
+    const prevTag = (prev as HTMLElement).tagName.toUpperCase();
+    if (prevTag !== 'BR' && prevTag !== 'UL' && prevTag !== 'OL') return false;
+  }
+
+  const text = node.textContent || '';
+  const offset = range.startOffset;
+  const before = text.slice(0, offset);
+  const after = text.slice(offset);
+
+  let listType: 'ul' | 'ol' | null = null;
+  if (before === '- ' || before === '* ' || before === '• ') {
+    listType = 'ul';
+  } else if (/^\d+\.\s$/.test(before)) {
+    listType = 'ol';
+  }
+  if (!listType) return false;
+
+  const listEl = document.createElement(listType);
+  listEl.dir = 'auto';
+  listEl.className = listType === 'ul' ? RICH_MARK_CLASSES.bulletList : RICH_MARK_CLASSES.orderedList;
+
+  const li = document.createElement('li');
+  li.dir = 'auto';
+  li.className = RICH_MARK_CLASSES.listItem;
+
+  // Collect remaining inline nodes on this same line after `node`
+  const sameLineRest: Node[] = [];
+  let scan: Node | null = node.nextSibling;
+  while (scan) {
+    if (scan.nodeType === Node.ELEMENT_NODE) {
+      const t = (scan as HTMLElement).tagName.toUpperCase();
+      if (t === 'BR' || t === 'UL' || t === 'OL') break;
+    }
+    const nextScan = scan.nextSibling;
+    sameLineRest.push(scan);
+    scan = nextScan;
+  }
+
+  const afterTextNode = after ? document.createTextNode(after) : null;
+  if (afterTextNode) li.appendChild(afterTextNode);
+  sameLineRest.forEach((n) => li.appendChild(n));
+  if (!li.hasChildNodes()) {
+    li.appendChild(document.createElement('br'));
+  }
+
+  listEl.appendChild(li);
+  root.replaceChild(listEl, node);
+
+  // If followed immediately by a non-sentinel <br> and another line, drop that <br> to keep exact line count
+  if (
+    listEl.nextSibling &&
+    listEl.nextSibling.nodeType === Node.ELEMENT_NODE &&
+    (listEl.nextSibling as HTMLElement).tagName.toUpperCase() === 'BR' &&
+    (listEl.nextSibling as HTMLElement).getAttribute('data-sentinel') !== 'true' &&
+    listEl.nextSibling.nextSibling
+  ) {
+    const nextTag =
+      listEl.nextSibling.nextSibling.nodeType === Node.ELEMENT_NODE
+        ? (listEl.nextSibling.nextSibling as HTMLElement).tagName.toUpperCase()
+        : '';
+    if (nextTag !== 'BR') {
+      root.removeChild(listEl.nextSibling);
+    }
+  }
+
+  // Merge with adjacent same-type list if present
+  const prevSib = listEl.previousSibling;
+  if (prevSib && prevSib.nodeType === Node.ELEMENT_NODE && (prevSib as HTMLElement).tagName.toLowerCase() === listType) {
+    while (listEl.firstChild) prevSib.appendChild(listEl.firstChild);
+    listEl.parentNode?.removeChild(listEl);
+  } else {
+    const nextSib = listEl.nextSibling;
+    if (nextSib && nextSib.nodeType === Node.ELEMENT_NODE && (nextSib as HTMLElement).tagName.toLowerCase() === listType) {
+      while (nextSib.firstChild) listEl.appendChild(nextSib.firstChild);
+      nextSib.parentNode?.removeChild(nextSib);
+    }
+  }
+
+  const nextRange = document.createRange();
+  if (afterTextNode) {
+    nextRange.setStart(afterTextNode, 0);
+  } else {
+    nextRange.setStart(li, 0);
+  }
+  nextRange.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(nextRange);
+  return true;
+}
 
 export function tryAutoConvertDelimiter(root: HTMLElement): boolean {
   const sel = window.getSelection();

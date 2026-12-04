@@ -188,7 +188,7 @@ export const api = {
     return data.note;
   },
 
-  async updateNote(id: string, updates: Partial<Note> & { revisionReason?: string }): Promise<Note> {
+  async updateNote(id: string, updates: Partial<Note> & { revisionReason?: string; expectedId?: string }): Promise<Note> {
     const res = await apiFetch(`/api/notes/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -818,6 +818,25 @@ export const api = {
   async deleteManagedFolder(id: string): Promise<void> {
     const res = await apiFetch(`/api/files/folders/${id}`, { method: 'DELETE' });
     if (!res.ok) await readError(res, 'خطا در حذف پوشه');
+  },
+
+  // AI Image-to-Text (OCR)
+  async imageToText(
+    payload: {
+      dataUrl: string;
+      mode?: 'exact' | 'structured' | 'latex';
+    },
+    signal?: AbortSignal
+  ): Promise<string> {
+    const res = await apiFetch('/api/ai/image-to-text', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!res.ok) await readError(res, 'خطا در استخراج متن از تصویر');
+    const data = await res.json();
+    return typeof data.text === 'string' ? data.text : '';
   },
 };
 

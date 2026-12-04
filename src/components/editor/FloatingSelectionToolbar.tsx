@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Bold, Code, Italic, Sigma, Strikethrough } from 'lucide-react';
+import { Bold, Code, Italic, Sigma, Strikethrough, Underline } from 'lucide-react';
 import { HIGHLIGHT_COLOR_LIST, HIGHLIGHT_COLORS, HighlightColorId } from '../../lib/richText';
 
 interface FloatingSelectionToolbarProps {
@@ -298,6 +298,7 @@ export const FloatingSelectionToolbar: React.FC<FloatingSelectionToolbarProps> =
   const markButtons: { key: string; title: string; icon: React.ReactNode }[] = [
     { key: 'bold', title: 'ضخیم (Ctrl+B)', icon: <Bold className="w-3.5 h-3.5" /> },
     { key: 'italic', title: 'مورب (Ctrl+I)', icon: <Italic className="w-3.5 h-3.5" /> },
+    { key: 'underline', title: 'زیرخط', icon: <Underline className="w-3.5 h-3.5" /> },
     { key: 'strike', title: 'خط‌خورده', icon: <Strikethrough className="w-3.5 h-3.5" /> },
     { key: 'code', title: 'کد درون‌خطی', icon: <Code className="w-3.5 h-3.5" /> },
     { key: 'math', title: 'تبدیل به فرمول ریاضی', icon: <Sigma className="w-3.5 h-3.5" /> },

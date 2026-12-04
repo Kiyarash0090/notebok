@@ -16,6 +16,12 @@
   pointer-events: none;
 }
 
+mark,
+[data-mark="highlight"] {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
 /* Custom scrollbar matching Google apps */
 ::-webkit-scrollbar {
   width: 6px;

@@ -1,6 +1,11 @@
 import React from 'react';
 import { MathRenderer } from '../MathRenderer';
-import { getHighlightColorConfig } from '../../lib/richText';
+import {
+  BULLET_LINE_RE,
+  getHighlightColorConfig,
+  ORDERED_LINE_RE,
+  RICH_MARK_CLASSES,
+} from '../../lib/richText';
 
 interface InlineTextProps {
   text: string;
@@ -117,7 +122,7 @@ const renderEmphasis = (text: string, kp: string, isPrint = false, highlightQuer
         return (key) => (
           <mark
             key={key}
-            className={`px-1 py-0.5 rounded bg-[#FEF08A] ${isPrint ? 'text-[#1A1C16]' : 'dark:bg-[#EAB308]/40 text-[#1A1C16] dark:text-[#FEF9C3]'} font-semibold border border-[#FACC15]/70 shadow-[0_1px_2px_rgba(0,0,0,0.04)] print:bg-[#FEF08A] print:text-[#1A1C16] print:border-[#FACC15]`}
+            className={`px-1 py-[1px] rounded-[4px] bg-[#FEF08A]/90 ${isPrint ? 'text-[#1A1C16] border border-[#FACC15]' : 'dark:bg-[#EAB308]/35 text-[#1A1C16] dark:text-[#FEF9C3]'} font-semibold [box-decoration-break:clone] print:bg-[#FEF08A] print:text-[#1A1C16] print:border print:border-[#FACC15]`}
             style={{
               backgroundColor: isPrint ? '#FEF08A' : undefined,
               color: isPrint ? '#1A1C16' : undefined,
@@ -202,29 +207,19 @@ export const InlineText: React.FC<InlineTextProps> = ({
   const parts = React.useMemo(() => {
     if (!text) return [];
 
-    const lines = text.split('\n');
-    const result: React.ReactNode[] = [];
-
-    lines.forEach((line, lineIdx) => {
-      if (lineIdx > 0) {
-        result.push(<br key={`br-${lineIdx}`} />);
-      }
-
-      if (!line) return;
+    const renderLineContent = (line: string, lineIdx: number): React.ReactNode[] => {
+      if (!line) return [];
 
       const trimmedLine = line.trim();
-      // Only render whole line as display MathRenderer if it's purely a display math formula block
       const isPureDisplayBlock =
         (trimmedLine.startsWith('$$') && trimmedLine.endsWith('$$')) ||
         (trimmedLine.startsWith('\\[') && trimmedLine.endsWith('\\]')) ||
         (trimmedLine.startsWith('\\begin{') && trimmedLine.endsWith('}'));
 
       if (renderMath && isPureDisplayBlock) {
-        result.push(<MathRenderer key={`math-line-${lineIdx}`} text={line} />);
-        return;
+        return [<MathRenderer key={`math-line-${lineIdx}`} text={line} />];
       }
 
-      // Render standard markdown emphasis & inline formatting + inline math
       const out: Array<{ key: string; node: React.ReactNode }> = [];
       const re = new RegExp(renderMath ? ATOMIC_PATTERN_MATH : ATOMIC_PATTERN_NO_MATH, 'g');
       let lastIndex = 0;
@@ -245,7 +240,6 @@ export const InlineText: React.FC<InlineTextProps> = ({
         const token = m[0];
         const tokenIdx = i++;
 
-        // Check if token is an inline math formula
         const isMathToken =
           renderMath &&
           (token.startsWith('$') ||
@@ -259,7 +253,6 @@ export const InlineText: React.FC<InlineTextProps> = ({
             node: <MathRenderer key={elKey} text={token} inline={true} />,
           });
         } else if (token.startsWith('`')) {
-          // Inline Code `...`
           const elKey = `c${lineIdx}-${tokenIdx}`;
           const codeContent = token.slice(1, -1);
           out.push({
@@ -368,7 +361,62 @@ export const InlineText: React.FC<InlineTextProps> = ({
         );
       }
 
-      result.push(...out.map((o) => o.node));
+      return out.map((o) => o.node);
+    };
+
+    const lines = text.split('\n');
+    type LineChunk =
+      | { kind: 'line'; line: string; lineIdx: number }
+      | { kind: 'ul'; items: Array<{ content: string; lineIdx: number }> }
+      | { kind: 'ol'; items: Array<{ content: string; lineIdx: number }> };
+
+    const chunks: LineChunk[] = [];
+    lines.forEach((line, lineIdx) => {
+      if (renderMath) {
+        const bMatch = line.match(BULLET_LINE_RE);
+        if (bMatch) {
+          const last = chunks[chunks.length - 1];
+          if (last && last.kind === 'ul') last.items.push({ content: bMatch[1], lineIdx });
+          else chunks.push({ kind: 'ul', items: [{ content: bMatch[1], lineIdx }] });
+          return;
+        }
+        const oMatch = line.match(ORDERED_LINE_RE);
+        if (oMatch) {
+          const last = chunks[chunks.length - 1];
+          if (last && last.kind === 'ol') last.items.push({ content: oMatch[2], lineIdx });
+          else chunks.push({ kind: 'ol', items: [{ content: oMatch[2], lineIdx }] });
+          return;
+        }
+      }
+      chunks.push({ kind: 'line', line, lineIdx });
+    });
+
+    const result: React.ReactNode[] = [];
+    chunks.forEach((chunk, cIdx) => {
+      const prev = cIdx > 0 ? chunks[cIdx - 1] : null;
+      if (chunk.kind === 'ul' || chunk.kind === 'ol') {
+        if (prev && prev.kind === 'line' && prev.line === '') {
+          result.push(<br key={`br-pre-${cIdx}`} />);
+        }
+        const ListTag = chunk.kind;
+        const listCls = chunk.kind === 'ul' ? RICH_MARK_CLASSES.bulletList : RICH_MARK_CLASSES.orderedList;
+        result.push(
+          <ListTag key={`list-${cIdx}`} dir="auto" className={listCls}>
+            {chunk.items.map((item) => (
+              <li key={`li-${item.lineIdx}`} dir="auto" className={RICH_MARK_CLASSES.listItem}>
+                {item.content ? renderLineContent(item.content, item.lineIdx) : null}
+              </li>
+            ))}
+          </ListTag>
+        );
+      } else {
+        if (prev && prev.kind === 'line') {
+          result.push(<br key={`br-${chunk.lineIdx}`} />);
+        }
+        if (chunk.line) {
+          result.push(...renderLineContent(chunk.line, chunk.lineIdx));
+        }
+      }
     });
 
     return result;

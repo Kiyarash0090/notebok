@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChevronLeft, ChevronRight, ImagePlus, RefreshCw, Trash2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ImagePlus, RefreshCw, ScanText, Trash2 } from 'lucide-react';
 import { MediaGalleryItem, NoteAttachment } from '../../types';
 import { MediaFrame } from '../blocks/MediaFrame';
 import { GalleryFrame } from '../blocks/GalleryFrame';
@@ -12,6 +12,7 @@ interface MediaGalleryEditorProps {
   onReplace: (index: number) => void;
   onRemoveItem: (index: number) => void;
   onZoom: (url: string) => void;
+  onExtractImageText?: (url: string, name?: string) => void;
   active: boolean;
 }
 
@@ -23,11 +24,13 @@ export const MediaGalleryEditor: React.FC<MediaGalleryEditorProps> = ({
   onReplace,
   onRemoveItem,
   onZoom,
+  onExtractImageText,
   active,
 }) => {
   const [index, setIndex] = useState(0);
   const cur = items.length ? Math.min(index, items.length - 1) : 0;
   const item = items[cur];
+  const currentAttachment = item ? attachments.find((a) => a.id === item.attachmentId) : undefined;
 
   const setItem = (idx: number, patch: Partial<MediaGalleryItem>) =>
     onUpdateItems(items.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
@@ -91,6 +94,17 @@ export const MediaGalleryEditor: React.FC<MediaGalleryEditorProps> = ({
                 <RefreshCw className="w-3.5 h-3.5" />
                 جایگزینی
               </button>
+              {onExtractImageText && currentAttachment?.type === 'image' && (
+                <button
+                  type="button"
+                  className={`${controlBtn} !text-[#4A6D22] dark:!text-[#D0E8B2]`}
+                  onClick={() => onExtractImageText(currentAttachment.url, currentAttachment.name)}
+                  title="استخراج متن از این تصویر با هوش مصنوعی"
+                >
+                  <ScanText className="w-3.5 h-3.5" />
+                  استخراج متن
+                </button>
+              )}
               <button type="button" dir="ltr" className={controlBtn} onClick={prevItem} title="رسانه قبلی">
                 <ChevronLeft className="w-3.5 h-3.5" />
                 قبلی

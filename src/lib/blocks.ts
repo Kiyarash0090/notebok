@@ -127,9 +127,40 @@ export const parseLegacyContent = (content: string, attachments: NoteAttachment[
   return blocks;
 };
 
+// Merges adjacent paragraph blocks into a single unified text block so notes
+// never fragment plain text into separate blocks.
+export const unifyParagraphBlocks = (blocks: NoteBlock[], allowEmpty = false): NoteBlock[] => {
+  if (!Array.isArray(blocks) || blocks.length === 0) {
+    return allowEmpty ? [] : [createBlock('paragraph')];
+  }
+  const result: NoteBlock[] = [];
+  for (const b of blocks) {
+    const prev = result[result.length - 1];
+    if (b.type === 'paragraph' && prev && prev.type === 'paragraph') {
+      const aText = prev.text || '';
+      const bText = b.text || '';
+      if (!aText && !bText) continue;
+      if (!aText) {
+        prev.text = bText;
+      } else if (bText) {
+        const sep = aText.endsWith('\n') || bText.startsWith('\n') ? '\n' : '\n\n';
+        prev.text = `${aText}${sep}${bText}`;
+      }
+      continue;
+    }
+    result.push({ ...b });
+  }
+  if (result.length === 0) {
+    return allowEmpty ? [] : [createBlock('paragraph')];
+  }
+  return result;
+};
+
 // Guarantees a note has a usable block list, migrating old records on the fly.
 export const ensureBlocks = (note: Note): NoteBlock[] => {
-  if (Array.isArray(note.blocks) && note.blocks.length > 0) return note.blocks;
+  if (Array.isArray(note.blocks) && note.blocks.length > 0) {
+    return unifyParagraphBlocks(note.blocks, true);
+  }
 
   if (!note.attachments) {
     note.attachments = [];
@@ -149,14 +180,13 @@ export const ensureBlocks = (note: Note): NoteBlock[] => {
     blocks.push(createBlock('checklist', { items: note.checklists }));
   }
 
-  return blocks;
+  return unifyParagraphBlocks(blocks, true);
 };
 
 // Same as ensureBlocks but never returns an empty list — the editor always needs
 // at least one block to put the caret in.
 export const ensureEditableBlocks = (note: Note): NoteBlock[] => {
-  const blocks = ensureBlocks(note);
-  return blocks.length > 0 ? blocks : [createBlock('paragraph')];
+  return unifyParagraphBlocks(ensureBlocks(note), false);
 };
 
 // Plain-text mirror kept on note.content so server-side search keeps working.

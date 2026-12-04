@@ -17,6 +17,7 @@ import {
   syncFilesIndexToTelegram,
   readFilesIndexFromTelegram,
 } from './telegramStorage';
+import { extractTextFromImage, type OcrMode } from './geminiService';
 
 const app = express();
 const PORT = 3000;
@@ -494,7 +495,7 @@ function buildNote(body: any, base?: any): any {
 // REVISION HISTORY
 // ==========================================
 
-const MAX_REVISIONS_PER_NOTE = 30;
+const MAX_REVISIONS_PER_NOTE = 100;
 
 function revisionFileFor(noteId: string): string | null {
   // noteId comes from the URL; refuse anything that isn't a plain slug so it can't escape the directory
@@ -525,7 +526,43 @@ function pushRevision(note: any, reason: string): void {
       title: note.title,
       snapshot: note,
     });
-    fs.writeFileSync(file, JSON.stringify(revisions.slice(0, MAX_REVISIONS_PER_NOTE), null, 2), 'utf-8');
+    // Trim while avoiding having an autosave burst evict earlier distinct-title revisions
+    if (revisions.length > MAX_REVISIONS_PER_NOTE) {
+      const kept = revisions.slice(0, MAX_REVISIONS_PER_NOTE);
+      const overflow = revisions.slice(MAX_REVISIONS_PER_NOTE);
+      const seenTitles = new Set(kept.map((r) => str(r?.title)));
+      const extraDistinct = overflow.filter((r) => {
+        const t = str(r?.title);
+        if (!seenTitles.has(t)) {
+          seenTitles.add(t);
+          return true;
+        }
+        return false;
+      });
+      if (extraDistinct.length > 0) {
+        // Replace oldest consecutive autosave entries in `kept` so distinct titles survive
+        for (const extra of extraDistinct) {
+          let dropIdx = -1;
+          for (let j = kept.length - 1; j >= 0; j--) {
+            if (kept[j]?.reason === 'ذخیره خودکار') {
+              dropIdx = j;
+              break;
+            }
+          }
+          if (dropIdx !== -1) {
+            kept.splice(dropIdx, 1);
+            kept.push(extra);
+          }
+        }
+      }
+      const tmp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(kept, null, 2), 'utf-8');
+      fs.renameSync(tmp, file);
+      return;
+    }
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(revisions, null, 2), 'utf-8');
+    fs.renameSync(tmp, file);
   } catch (err) {
     console.error('Failed to write revision:', err);
   }
@@ -1019,6 +1056,13 @@ app.post('/api/notes', (req, res) => {
 
 // UPDATE note
 app.put('/api/notes/:id', (req, res) => {
+  if (typeof req.body?.expectedId === 'string' && req.body.expectedId && req.body.expectedId !== req.params.id) {
+    return res.status(409).json({
+      success: false,
+      error: 'عدم تطابق شناسه یادداشت؛ برای جلوگیری از جایگزینی اشتباه، ذخیره متوقف شد.',
+    });
+  }
+
   const db = readDB();
   const index = db.notes.findIndex((n) => n.id === req.params.id);
   if (index === -1) {
@@ -2422,6 +2466,32 @@ app.get('/api/stats', (req, res) => {
       lastUpdated: db.lastUpdated,
     },
   });
+});
+
+// ==========================================
+// AI IMAGE-TO-TEXT (OCR via Gemini)
+// ==========================================
+
+app.post('/api/ai/image-to-text', async (req, res) => {
+  try {
+    const { dataUrl, mode } = req.body || {};
+    if (typeof dataUrl !== 'string' || !dataUrl.trim()) {
+      return res.status(400).json({ success: false, error: 'لطفاً یک تصویر معتبر انتخاب کنید.' });
+    }
+
+    const normalizedMode: OcrMode =
+      mode === 'structured' || mode === 'latex' || mode === 'exact' ? mode : 'exact';
+
+    const text = await extractTextFromImage(dataUrl, normalizedMode);
+    res.json({ success: true, text });
+  } catch (err: any) {
+    const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 502;
+    console.error('AI image-to-text error:', err?.message || err);
+    res.status(status).json({
+      success: false,
+      error: err?.message || 'خطا در تبدیل تصویر به متن.',
+    });
+  }
 });
 
 // ==========================================
