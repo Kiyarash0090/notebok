@@ -1,3 +1,4 @@
+import { spawn } from 'child_process';
 import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
@@ -265,8 +266,9 @@ function writeDB(db: DBStructure, options: { skipTelegramSync?: boolean } = {}):
 
       if (dbSyncTimer) clearTimeout(dbSyncTimer);
       // Debounce: wait 20 seconds of user inactivity before uploading to Telegram
-      dbSyncTimer = setTimeout(() => {
+      dbSyncTimer = setTimeout(async () => {
         dbSyncTimer = null;
+        await flushPendingTelegramOffloads().catch(() => {});
         const freshDb = readDB();
         const freshHash = computeDataHash(freshDb);
         syncDbToTelegram(freshDb)
@@ -430,17 +432,41 @@ function normalizeBlocks(raw: any): any[] {
 
 function normalizeAttachments(raw: any): any[] {
   if (!Array.isArray(raw)) return [];
-  return raw.slice(0, 100).map((att, i) => ({
-    id: str(att?.id) || `att_${Date.now()}_${i}`,
-    name: clampText(att?.name, 300, 'فایل'),
-    type: ATTACHMENT_TYPES.includes(att?.type) ? att.type : 'document',
-    mimeType: clampText(att?.mimeType, 150, 'application/octet-stream'),
-    size: Number.isFinite(Number(att?.size)) ? Math.max(0, Number(att.size)) : 0,
-    url: clampText(att?.url, 5_000_000),
-    duration: Number.isFinite(Number(att?.duration)) ? Number(att.duration) : undefined,
-    position: att?.position === 'top' ? 'top' : att?.position === 'bottom' ? 'bottom' : undefined,
-    createdAt: str(att?.createdAt) || new Date().toISOString(),
-  }));
+  return raw.slice(0, 100).map((att, i) => {
+    const rawUrl = clampText(att?.url, 5_000_000);
+    const resolvedUrl = resolveMappedAttachmentUrl(rawUrl);
+    const name = clampText(att?.name, 300, 'فایل');
+    let mimeType = clampText(att?.mimeType, 150, 'application/octet-stream');
+    let type = ATTACHMENT_TYPES.includes(att?.type) ? att.type : 'document';
+
+    const extFromName = path.extname(name).toLowerCase();
+    const extFromUrl = path.extname(resolvedUrl.split('?')[0]).toLowerCase();
+    if (extFromName === '.heic' || extFromName === '.heif' || extFromUrl === '.heic' || extFromUrl === '.heif') {
+      if (mimeType === 'application/octet-stream' || !mimeType.startsWith('image/')) {
+        mimeType = 'image/heic';
+      }
+      if (type === 'document') {
+        type = 'image';
+      }
+    } else if (
+      type === 'document' &&
+      (mimeType.startsWith('image/') || IMAGE_FILE_EXTS.has(extFromName) || IMAGE_FILE_EXTS.has(extFromUrl))
+    ) {
+      type = 'image';
+    }
+
+    return {
+      id: str(att?.id) || `att_${Date.now()}_${i}`,
+      name,
+      type,
+      mimeType,
+      size: Number.isFinite(Number(att?.size)) ? Math.max(0, Number(att.size)) : 0,
+      url: resolvedUrl,
+      duration: Number.isFinite(Number(att?.duration)) ? Number(att.duration) : undefined,
+      position: att?.position === 'top' ? 'top' : att?.position === 'bottom' ? 'bottom' : undefined,
+      createdAt: str(att?.createdAt) || new Date().toISOString(),
+    };
+  });
 }
 
 function normalizeTags(raw: any): string[] {
@@ -1187,6 +1213,12 @@ const EXTENSION_BY_MIME: Record<string, string> = {
   'image/gif': 'gif',
   'image/webp': 'webp',
   'image/svg+xml': 'svg',
+  'image/heic': 'heic',
+  'image/heif': 'heif',
+  'image/heic-sequence': 'heic',
+  'image/heif-sequence': 'heif',
+  'image/avif': 'avif',
+  'image/bmp': 'bmp',
   'video/mp4': 'mp4',
   'video/webm': 'webm',
   'video/quicktime': 'mov',
@@ -1205,101 +1237,477 @@ const EXTENSION_BY_MIME: Record<string, string> = {
   'application/zip': 'zip',
 };
 
-function attachmentTypeForMime(mime: string): string {
-  if (mime.startsWith('image/')) return 'image';
-  if (mime.startsWith('video/')) return 'video';
-  if (mime.startsWith('audio/')) return 'audio';
+const IMAGE_FILE_EXTS = new Set([
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.gif',
+  '.webp',
+  '.svg',
+  '.bmp',
+  '.avif',
+  '.heic',
+  '.heif',
+]);
+
+function attachmentTypeForMime(mime: string, filename = ''): string {
+  const ext = path.extname(filename.split('?')[0]).toLowerCase();
+  if (mime.startsWith('image/') || IMAGE_FILE_EXTS.has(ext)) return 'image';
+  if (mime.startsWith('video/') || ['.mp4', '.webm', '.mov', '.mkv', '.avi'].includes(ext)) return 'video';
+  if (mime.startsWith('audio/') || ['.mp3', '.wav', '.weba', '.ogg', '.m4a', '.aac', '.flac'].includes(ext)) return 'audio';
   return 'document';
 }
 
-// Accepts a base64 data URL and writes it to disk or Telegram Cloud, returning an attachment record
-app.post('/api/uploads', async (req, res) => {
-  try {
-    const { dataUrl, name, duration } = req.body || {};
-    if (typeof dataUrl !== 'string') {
-      return res.status(400).json({ success: false, error: 'محتوای فایل ارسال نشده است' });
-    }
+const HEIC_FTYP_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1', 'heim', 'heis', 'hevm', 'hevs']);
 
-    // Allow optional MIME parameters (e.g. audio/webm;codecs=opus) or empty MIME
-    // (e.g. data:;base64,... or data:application/octet-stream;base64,... for zip/rar/unknown files).
-    const match = dataUrl.match(/^data:([a-zA-Z0-9!#$&^_.+-]+\/[a-zA-Z0-9!#$&^_.+-]+(?:;[a-zA-Z0-9!#$&^_+=-]+)*)?(?:;base64)?,(.+)$/);
-    if (!match) {
-      return res.status(400).json({ success: false, error: 'قالب فایل ارسالی معتبر نیست' });
-    }
+function isHeicBuffer(buf?: Buffer): boolean {
+  if (!buf || buf.length < 12) return false;
+  if (buf.toString('ascii', 4, 8) !== 'ftyp') return false;
+  const brand = buf.toString('ascii', 8, 12).toLowerCase();
+  return HEIC_FTYP_BRANDS.has(brand);
+}
 
-    const mimeType = match[1] || 'application/octet-stream';
-    const mimeBase = mimeType.split(';')[0].trim() || 'application/octet-stream';
-    const buffer = Buffer.from(match[2], 'base64');
-    if (buffer.length === 0) {
-      return res.status(400).json({ success: false, error: 'فایل خالی است' });
-    }
+function isHeicFileOrMime(mime?: string, filename?: string, buffer?: Buffer): boolean {
+  if (mime && /heic|heif/i.test(mime)) return true;
+  const cleanName = (filename || '').split('?')[0].split('#')[0];
+  if (cleanName && /\.(heic|heif)$/i.test(cleanName)) return true;
+  return isHeicBuffer(buffer);
+}
 
-    const tgConfig = getTelegramConfig();
+function convertHeicBufferToJpeg(buffer: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('convert', ['heic:-', '-auto-orient', '-quality', '90', 'jpeg:-'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let settled = false;
 
-    // If Telegram Cloud Storage is enabled, send directly to Telegram MTProto!
-    if (tgConfig.enabled && tgConfig.chatId) {
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
       try {
-        const originalName = clampText(name, 300, 'فایل');
-        const tgRes = await uploadFileToTelegram(buffer, originalName, mimeBase);
+        child.kill('SIGKILL');
+      } catch {}
+      reject(new Error('HEIC conversion timed out'));
+    }, 20000);
 
-        const attachment = {
-          id: `att_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-          name: originalName,
-          type: attachmentTypeForMime(mimeBase),
-          mimeType: mimeBase,
-          size: buffer.length,
-          url: `/api/telegram/file/${tgRes.messageId}?filename=${encodeURIComponent(originalName)}`,
-          duration: Number.isFinite(Number(duration)) ? Number(duration) : undefined,
-          createdAt: new Date().toISOString(),
-          storage: 'telegram',
-        };
+    child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (code === 0 && stdoutChunks.length > 0) {
+        resolve(Buffer.concat(stdoutChunks));
+      } else {
+        const errMsg = Buffer.concat(stderrChunks).toString('utf8').trim() || `convert exited with ${code}`;
+        reject(new Error(errMsg));
+      }
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(buffer);
+  });
+}
 
-        return res.status(201).json({ success: true, attachment });
-      } catch (tgErr: any) {
-        console.error('آپلود به تلگرام ناموفق بود، ذخیره در دیسک محلی:', tgErr.message);
+const MAX_HEIC_CACHE_BYTES = 40 * 1024 * 1024;
+const MAX_HEIC_CACHE_ITEMS = 40;
+const heicJpegCache = new Map<string, Buffer>();
+let heicJpegCacheBytes = 0;
+const inFlightHeicConversions = new Map<string, Promise<Buffer>>();
+
+async function convertHeicToJpegCached(buffer: Buffer, keyHint?: string): Promise<Buffer> {
+  const key = keyHint || crypto.createHash('sha1').update(buffer).digest('hex');
+  const cached = heicJpegCache.get(key);
+  if (cached) {
+    heicJpegCache.delete(key);
+    heicJpegCache.set(key, cached);
+    return cached;
+  }
+  let pending = inFlightHeicConversions.get(key);
+  if (!pending) {
+    pending = convertHeicBufferToJpeg(buffer)
+      .then((jpeg) => {
+        if (jpeg.length > 0 && jpeg.length <= 15 * 1024 * 1024) {
+          const prev = heicJpegCache.get(key);
+          if (prev) {
+            heicJpegCacheBytes -= prev.length;
+            heicJpegCache.delete(key);
+          }
+          while (
+            (heicJpegCache.size >= MAX_HEIC_CACHE_ITEMS || heicJpegCacheBytes + jpeg.length > MAX_HEIC_CACHE_BYTES) &&
+            heicJpegCache.size > 0
+          ) {
+            const oldestKey = heicJpegCache.keys().next().value;
+            if (!oldestKey) break;
+            const oldest = heicJpegCache.get(oldestKey);
+            if (oldest) heicJpegCacheBytes -= oldest.length;
+            heicJpegCache.delete(oldestKey);
+          }
+          heicJpegCache.set(key, jpeg);
+          heicJpegCacheBytes += jpeg.length;
+        }
+        return jpeg;
+      })
+      .finally(() => {
+        inFlightHeicConversions.delete(key);
+      });
+    inFlightHeicConversions.set(key, pending);
+  }
+  return pending;
+}
+
+// Bounded LRU RAM cache & in-flight deduplication for Telegram-backed media
+const MAX_MEDIA_CACHE_BYTES = 80 * 1024 * 1024;
+const MAX_MEDIA_CACHE_ITEMS = 60;
+const MAX_MEDIA_CACHE_ITEM_BYTES = 20 * 1024 * 1024;
+const telegramMediaCache = new Map<number, { buffer: Buffer; mimeType: string; size: number }>();
+let telegramMediaCacheBytes = 0;
+const inFlightTelegramDownloads = new Map<number, Promise<{ buffer: Buffer; mimeType?: string }>>();
+
+function getCachedTelegramMedia(messageId: number): { buffer: Buffer; mimeType: string } | null {
+  const entry = telegramMediaCache.get(messageId);
+  if (!entry) return null;
+  telegramMediaCache.delete(messageId);
+  telegramMediaCache.set(messageId, entry);
+  return { buffer: entry.buffer, mimeType: entry.mimeType };
+}
+
+function setCachedTelegramMedia(messageId: number, buffer: Buffer, mimeType: string): void {
+  if (!Number.isFinite(messageId) || messageId <= 0) return;
+  if (!buffer || buffer.length === 0 || buffer.length > MAX_MEDIA_CACHE_ITEM_BYTES) return;
+  const existing = telegramMediaCache.get(messageId);
+  if (existing) {
+    telegramMediaCacheBytes -= existing.size;
+    telegramMediaCache.delete(messageId);
+  }
+  while (
+    telegramMediaCache.size >= MAX_MEDIA_CACHE_ITEMS ||
+    telegramMediaCacheBytes + buffer.length > MAX_MEDIA_CACHE_BYTES
+  ) {
+    const oldestKey = telegramMediaCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = telegramMediaCache.get(oldestKey);
+    if (oldest) telegramMediaCacheBytes -= oldest.size;
+    telegramMediaCache.delete(oldestKey);
+  }
+  telegramMediaCache.set(messageId, {
+    buffer,
+    mimeType: mimeType || 'application/octet-stream',
+    size: buffer.length,
+  });
+  telegramMediaCacheBytes += buffer.length;
+}
+
+async function fetchTelegramMediaCached(messageId: number): Promise<{ buffer: Buffer; mimeType?: string }> {
+  const cached = getCachedTelegramMedia(messageId);
+  if (cached) return cached;
+
+  let pending = inFlightTelegramDownloads.get(messageId);
+  if (!pending) {
+    pending = downloadFileFromTelegram(messageId)
+      .then((res) => {
+        if (res?.buffer) {
+          setCachedTelegramMedia(messageId, res.buffer, res.mimeType || 'application/octet-stream');
+        }
+        return res;
+      })
+      .finally(() => {
+        inFlightTelegramDownloads.delete(messageId);
+      });
+    inFlightTelegramDownloads.set(messageId, pending);
+  }
+  return pending;
+}
+
+// Persistent map from local temp upload filenames -> Telegram Cloud URLs once offloaded
+const UPLOAD_MAP_FILE = path.join(DATA_DIR, 'telegram_upload_map.json');
+type TelegramUploadMapEntry = { messageId: number; url: string; mimeType: string };
+const telegramUploadMap: Record<string, TelegramUploadMapEntry> = (() => {
+  try {
+    if (fs.existsSync(UPLOAD_MAP_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(UPLOAD_MAP_FILE, 'utf-8'));
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {}
+  return {};
+})();
+
+function saveTelegramUploadMap(): void {
+  try {
+    const keys = Object.keys(telegramUploadMap);
+    if (keys.length > 500) {
+      for (const k of keys.slice(0, keys.length - 500)) {
+        delete telegramUploadMap[k];
       }
     }
-
-    // Fallback to local disk storage
-    if (buffer.length > MAX_UPLOAD_BYTES) {
-      return res.status(413).json({
-        success: false,
-        error: `حجم فایل بیش از حد مجاز دیسک محلی است (حداکثر ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} مگابایت). اتصال تلگرام را فعال کنید!`,
-      });
-    }
-
-    const originalName = clampText(name, 300, 'فایل');
-    const extFromName = path.extname(originalName).replace(/[^A-Za-z0-9]/g, '').toLowerCase();
-    const ext = extFromName || EXTENSION_BY_MIME[mimeBase] || 'bin';
-    const filename = `${Date.now()}_${crypto.randomBytes(6).toString('hex')}.${ext}`;
-
-    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-    fs.writeFileSync(path.join(UPLOADS_DIR, filename), buffer);
-
-    const attachment = {
-      id: `att_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-      name: originalName,
-      type: attachmentTypeForMime(mimeBase),
-      mimeType: mimeBase,
-      size: buffer.length,
-      url: `/uploads/${filename}`,
-      duration: Number.isFinite(Number(duration)) ? Number(duration) : undefined,
-      createdAt: new Date().toISOString(),
-      storage: 'local',
-    };
-
-    res.status(201).json({ success: true, attachment });
-  } catch (err: any) {
-    console.error('Upload failed:', err);
-    res.status(500).json({ success: false, error: 'خطا در ذخیره فایل روی سرور' });
+    const tmp = `${UPLOAD_MAP_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(telegramUploadMap), 'utf-8');
+    fs.renameSync(tmp, UPLOAD_MAP_FILE);
+  } catch (err) {
+    console.error('Error saving telegram upload map:', err);
   }
-});
+}
+
+function resolveMappedAttachmentUrl(url: string): string {
+  if (typeof url !== 'string' || !url.startsWith('/uploads/')) return url;
+  const filename = path.basename(url.split('?')[0]);
+  const mapped = telegramUploadMap[filename];
+  return mapped?.url || url;
+}
+
+type PendingOffloadEntry = { promise: Promise<void>; cancelled: boolean };
+const pendingTelegramOffloads = new Map<string, PendingOffloadEntry>();
+
+function cancelPendingTelegramOffload(filename: string): void {
+  const existing = pendingTelegramOffloads.get(filename);
+  if (existing) {
+    existing.cancelled = true;
+  }
+}
+
+function rewriteAttachmentUrlsInDb(
+  oldUrl: string,
+  newUrl: string,
+  storage: 'local' | 'telegram' = 'telegram'
+): boolean {
+  const db = readDB();
+  let changed = false;
+  for (const note of db.notes || []) {
+    if (Array.isArray(note.attachments)) {
+      for (const att of note.attachments) {
+        if (att && att.url === oldUrl) {
+          att.url = newUrl;
+          att.storage = storage;
+          changed = true;
+        }
+      }
+    }
+  }
+  if (db.drafts && typeof db.drafts === 'object') {
+    for (const key of Object.keys(db.drafts)) {
+      const draftNote = db.drafts[key]?.payload;
+      if (draftNote && Array.isArray(draftNote.attachments)) {
+        for (const att of draftNote.attachments) {
+          if (att && att.url === oldUrl) {
+            att.url = newUrl;
+            att.storage = storage;
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+  if (changed) {
+    writeDB(db);
+  }
+  return changed;
+}
+
+function enqueueTelegramUploadOffload(params: {
+  filename: string;
+  filePath: string;
+  buffer: Buffer;
+  originalName: string;
+  mimeBase: string;
+}): void {
+  const { filename, filePath, buffer, originalName, mimeBase } = params;
+  cancelPendingTelegramOffload(filename);
+
+  const entry: PendingOffloadEntry = {
+    cancelled: false,
+    promise: Promise.resolve(),
+  };
+
+  entry.promise = (async () => {
+    try {
+      const tgRes = await uploadFileToTelegram(buffer, originalName, mimeBase);
+      if (entry.cancelled) {
+        deleteFileFromTelegram(tgRes.messageId).catch(() => {});
+        return;
+      }
+
+      setCachedTelegramMedia(tgRes.messageId, buffer, mimeBase);
+      const oldUrl = `/uploads/${filename}`;
+      const newUrl = `/api/telegram/file/${tgRes.messageId}?filename=${encodeURIComponent(originalName)}`;
+      telegramUploadMap[filename] = { messageId: tgRes.messageId, url: newUrl, mimeType: mimeBase };
+      saveTelegramUploadMap();
+
+      rewriteAttachmentUrlsInDb(oldUrl, newUrl, 'telegram');
+
+      if (!entry.cancelled && fs.existsSync(filePath)) {
+        try {
+          fs.unlinkSync(filePath);
+        } catch {}
+      }
+    } catch (err: any) {
+      console.error(`Background Telegram offload failed for ${filename} (kept on local disk):`, err?.message || err);
+    } finally {
+      if (pendingTelegramOffloads.get(filename) === entry) {
+        pendingTelegramOffloads.delete(filename);
+      }
+    }
+  })();
+
+  pendingTelegramOffloads.set(filename, entry);
+}
+
+async function flushPendingTelegramOffloads(timeoutMs = 15000): Promise<void> {
+  if (pendingTelegramOffloads.size === 0) return;
+  const jobs = Array.from(pendingTelegramOffloads.values()).map((e) => e.promise);
+  await Promise.race([
+    Promise.allSettled(jobs),
+    new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+  ]);
+}
+
+// Accepts raw binary (preferred) or legacy base64 data URL, writes immediately to disk,
+// returns the attachment right away, and offloads to Telegram Cloud in the background if enabled.
+app.post(
+  '/api/uploads',
+  express.raw({ type: 'application/octet-stream', limit: '250mb' }),
+  async (req, res) => {
+    try {
+      let buffer: Buffer;
+      let originalName = 'فایل';
+      let mimeBase = 'application/octet-stream';
+      let durationVal: number | undefined;
+
+      if (Buffer.isBuffer(req.body)) {
+        buffer = req.body;
+        const headerName = req.headers['x-file-name'];
+        if (typeof headerName === 'string' && headerName.trim()) {
+          try {
+            originalName = clampText(decodeURIComponent(headerName), 300, 'فایل');
+          } catch {
+            originalName = clampText(headerName, 300, 'فایل');
+          }
+        }
+        const headerMime = req.headers['x-file-mime'];
+        if (typeof headerMime === 'string' && headerMime.trim()) {
+          mimeBase = headerMime.split(';')[0].trim() || 'application/octet-stream';
+        }
+        const headerDuration = req.headers['x-file-duration'];
+        if (typeof headerDuration === 'string' && headerDuration.trim()) {
+          const parsedDur = Number(headerDuration);
+          if (Number.isFinite(parsedDur)) durationVal = parsedDur;
+        }
+      } else {
+        const { dataUrl, name, duration } = req.body || {};
+        if (typeof dataUrl !== 'string') {
+          return res.status(400).json({ success: false, error: 'محتوای فایل ارسال نشده است' });
+        }
+
+        // Allow optional MIME parameters (e.g. audio/webm;codecs=opus) or empty MIME
+        const match = dataUrl.match(/^data:([a-zA-Z0-9!#$&^_.+-]+\/[a-zA-Z0-9!#$&^_.+-]+(?:;[a-zA-Z0-9!#$&^_+=-]+)*)?(?:;base64)?,(.+)$/);
+        if (!match) {
+          return res.status(400).json({ success: false, error: 'قالب فایل ارسالی معتبر نیست' });
+        }
+
+        const mimeType = match[1] || 'application/octet-stream';
+        mimeBase = mimeType.split(';')[0].trim() || 'application/octet-stream';
+        buffer = Buffer.from(match[2], 'base64');
+        originalName = clampText(name, 300, 'فایل');
+        if (Number.isFinite(Number(duration))) durationVal = Number(duration);
+      }
+
+      if (buffer.length === 0) {
+        return res.status(400).json({ success: false, error: 'فایل خالی است' });
+      }
+
+      if (isHeicFileOrMime(mimeBase, originalName, buffer)) {
+        try {
+          buffer = await convertHeicBufferToJpeg(buffer);
+          mimeBase = 'image/jpeg';
+          if (/\.(heic|heif)$/i.test(originalName)) {
+            originalName = originalName.replace(/\.(heic|heif)$/i, '.jpg');
+          } else if (!/\.(jpe?g|png|webp|gif)$/i.test(originalName)) {
+            originalName = `${originalName}.jpg`;
+          }
+        } catch (convErr: any) {
+          console.warn('HEIC conversion on upload failed, storing as HEIC image:', convErr?.message || convErr);
+          if (!mimeBase.startsWith('image/')) mimeBase = 'image/heic';
+        }
+      }
+
+      const tgStatus = getTelegramChannelStatus();
+
+      if (!tgStatus.ready && buffer.length > MAX_UPLOAD_BYTES) {
+        return res.status(413).json({
+          success: false,
+          error: `حجم فایل بیش از حد مجاز دیسک محلی است (حداکثر ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} مگابایت). اتصال تلگرام را فعال کنید!`,
+        });
+      }
+
+      const extFromName = path.extname(originalName).replace(/[^A-Za-z0-9]/g, '').toLowerCase();
+      const ext = extFromName || EXTENSION_BY_MIME[mimeBase] || 'bin';
+      const filename = `${Date.now()}_${crypto.randomBytes(6).toString('hex')}.${ext}`;
+      const filePath = path.join(UPLOADS_DIR, filename);
+
+      await fs.promises.mkdir(UPLOADS_DIR, { recursive: true });
+      await fs.promises.writeFile(filePath, buffer);
+
+      const attachment = {
+        id: `att_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+        name: originalName,
+        type: attachmentTypeForMime(mimeBase, originalName),
+        mimeType: mimeBase,
+        size: buffer.length,
+        url: `/uploads/${filename}`,
+        duration: durationVal,
+        createdAt: new Date().toISOString(),
+        storage: 'local' as const,
+      };
+
+      res.status(201).json({ success: true, attachment });
+
+      if (tgStatus.ready) {
+        enqueueTelegramUploadOffload({
+          filename,
+          filePath,
+          buffer,
+          originalName,
+          mimeBase,
+        });
+      }
+    } catch (err: any) {
+      console.error('Upload failed:', err);
+      res.status(500).json({ success: false, error: 'خطا در ذخیره فایل روی سرور' });
+    }
+  }
+);
+
+// Convert an in-memory HEIC/HEIF image to JPEG for browser tools (e.g. OCR / preview) without persisting to disk
+app.post(
+  '/api/uploads/convert-heic',
+  express.raw({ type: 'application/octet-stream', limit: '40mb' }),
+  async (req, res) => {
+    try {
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        return res.status(400).json({ success: false, error: 'فایل تصویر ارسال نشده است' });
+      }
+      const jpeg = await convertHeicBufferToJpeg(req.body);
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Content-Length', jpeg.length);
+      res.send(jpeg);
+    } catch (err: any) {
+      console.error('HEIC preview conversion failed:', err?.message || err);
+      res.status(422).json({ success: false, error: 'تبدیل تصویر HEIC ناموفق بود' });
+    }
+  }
+);
 
 // ==========================================
 // TELEGRAM CLOUD STORAGE ENDPOINTS
 // ==========================================
 
-// Serve stream/buffer for Telegram stored file by message ID
+// Serve stream/buffer for Telegram stored file by message ID (with RAM LRU cache & in-flight deduplication)
 app.get('/api/telegram/file/:messageId', async (req, res) => {
   try {
     const tgStatus = getTelegramChannelStatus();
@@ -1317,22 +1725,39 @@ app.get('/api/telegram/file/:messageId', async (req, res) => {
       return res.status(400).json({ success: false, error: 'شناسه پیام نامعتبر است' });
     }
 
-    const { buffer, mimeType } = await downloadFileFromTelegram(messageId);
-
-    if (mimeType) {
-      res.setHeader('Content-Type', mimeType);
-    }
+    const fetched = await fetchTelegramMediaCached(messageId);
+    let outBuffer = fetched.buffer;
+    let outMime = fetched.mimeType || 'application/octet-stream';
     const reqFilename = typeof req.query.filename === 'string' ? req.query.filename.trim() : '';
-    if (reqFilename) {
+    let outFilename = reqFilename;
+    const isDownload = req.query.download === '1' || req.query.raw === '1';
+
+    if (!isDownload && isHeicFileOrMime(outMime, reqFilename, outBuffer)) {
+      try {
+        outBuffer = await convertHeicToJpegCached(outBuffer, `tg:${messageId}`);
+        outMime = 'image/jpeg';
+        if (outFilename && /\.(heic|heif)$/i.test(outFilename)) {
+          outFilename = outFilename.replace(/\.(heic|heif)$/i, '.jpg');
+        }
+      } catch (err: any) {
+        console.warn(`HEIC inline transcode failed for Telegram message ${messageId}:`, err?.message || err);
+      }
+    }
+
+    if (outMime) {
+      res.setHeader('Content-Type', outMime);
+    }
+    if (outFilename) {
+      const disposition = isDownload ? 'attachment' : 'inline';
       res.setHeader(
         'Content-Disposition',
-        `inline; filename*=UTF-8''${encodeURIComponent(reqFilename)}`
+        `${disposition}; filename*=UTF-8''${encodeURIComponent(outFilename)}`
       );
     }
-    res.setHeader('Content-Length', buffer.length);
-    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader('Content-Length', outBuffer.length);
+    res.setHeader('Cache-Control', 'private, max-age=86400');
 
-    res.send(buffer);
+    res.send(outBuffer);
   } catch (err: any) {
     console.error('Error serving Telegram file:', err.message);
     res.status(404).json({ success: false, error: 'فایل در کانال تلگرام یافت نشد.' });
@@ -1385,6 +1810,7 @@ app.post('/api/telegram/test', async (req, res) => {
 // Manual DB Sync to Telegram
 app.post('/api/telegram/sync-db', async (req, res) => {
   try {
+    await flushPendingTelegramOffloads().catch(() => {});
     const db = readDB();
     const result = await syncDbToTelegram(db);
     lastSyncedDataHash = computeDataHash(db);
@@ -1442,6 +1868,14 @@ app.delete('/api/uploads/:filename', (req, res) => {
   if (!/^[A-Za-z0-9_.-]+$/.test(filename)) {
     return res.status(400).json({ success: false, error: 'نام فایل نامعتبر است' });
   }
+  cancelPendingTelegramOffload(filename);
+  const mapped = telegramUploadMap[filename];
+  if (mapped) {
+    delete telegramUploadMap[filename];
+    saveTelegramUploadMap();
+    telegramMediaCache.delete(mapped.messageId);
+    deleteFileFromTelegram(mapped.messageId).catch(() => {});
+  }
   const target = path.join(UPLOADS_DIR, filename);
   if (fs.existsSync(target)) {
     fs.unlinkSync(target);
@@ -1451,27 +1885,56 @@ app.delete('/api/uploads/:filename', (req, res) => {
 
 // Rewrite the text content of an already-uploaded text file (inline editor).
 const TEXT_EXTS = new Set(['.txt', '.md', '.markdown', '.csv', '.json', '.xml', '.log', '.yml', '.yaml', '.js', '.ts', '.jsx', '.tsx', '.css', '.html', '.py', '.sh', '.ini', '.cfg']);
-app.put('/api/uploads/:filename', (req, res) => {
-  const filename = path.basename(req.params.filename);
-  if (!/^[A-Za-z0-9_.-]+$/.test(filename)) {
-    return res.status(400).json({ success: false, error: 'نام فایل نامعتبر است' });
+app.put('/api/uploads/:filename', async (req, res) => {
+  try {
+    const filename = path.basename(req.params.filename);
+    if (!/^[A-Za-z0-9_.-]+$/.test(filename)) {
+      return res.status(400).json({ success: false, error: 'نام فایل نامعتبر است' });
+    }
+    if (!TEXT_EXTS.has(path.extname(filename).toLowerCase())) {
+      return res.status(400).json({ success: false, error: 'فقط فایل‌های متنی قابل ویرایش هستند' });
+    }
+    const content = req.body?.content;
+    if (typeof content !== 'string') {
+      return res.status(400).json({ success: false, error: 'محتوای فایل ارسال نشده است' });
+    }
+    if (content.length > 2_000_000) {
+      return res.status(413).json({ success: false, error: 'حجم فایل بیش از حد مجاز است' });
+    }
+    const target = path.join(UPLOADS_DIR, filename);
+    const mapped = telegramUploadMap[filename];
+    if (!fs.existsSync(target) && !mapped) {
+      return res.status(404).json({ success: false, error: 'فایل یافت نشد' });
+    }
+
+    cancelPendingTelegramOffload(filename);
+    await fs.promises.mkdir(UPLOADS_DIR, { recursive: true });
+    await fs.promises.writeFile(target, content, 'utf8');
+
+    if (mapped) {
+      rewriteAttachmentUrlsInDb(mapped.url, `/uploads/${filename}`, 'local');
+      delete telegramUploadMap[filename];
+      saveTelegramUploadMap();
+      telegramMediaCache.delete(mapped.messageId);
+      deleteFileFromTelegram(mapped.messageId).catch(() => {});
+    }
+
+    res.json({ success: true });
+
+    const tgStatus = getTelegramChannelStatus();
+    if (tgStatus.ready) {
+      enqueueTelegramUploadOffload({
+        filename,
+        filePath: target,
+        buffer: Buffer.from(content, 'utf8'),
+        originalName: filename,
+        mimeBase: mapped?.mimeType || 'text/plain',
+      });
+    }
+  } catch (err: any) {
+    console.error('Error updating text upload:', err);
+    res.status(500).json({ success: false, error: 'خطا در به‌روزرسانی فایل' });
   }
-  if (!TEXT_EXTS.has(path.extname(filename).toLowerCase())) {
-    return res.status(400).json({ success: false, error: 'فقط فایل‌های متنی قابل ویرایش هستند' });
-  }
-  const content = req.body?.content;
-  if (typeof content !== 'string') {
-    return res.status(400).json({ success: false, error: 'محتوای فایل ارسال نشده است' });
-  }
-  if (content.length > 2_000_000) {
-    return res.status(413).json({ success: false, error: 'حجم فایل بیش از حد مجاز است' });
-  }
-  const target = path.join(UPLOADS_DIR, filename);
-  if (!fs.existsSync(target)) {
-    return res.status(404).json({ success: false, error: 'فایل یافت نشد' });
-  }
-  fs.writeFileSync(target, content, 'utf8');
-  res.json({ success: true });
 });
 
 // ==========================================
@@ -1695,6 +2158,7 @@ app.post(
         forceDocument: true,
         captionTag: 'NIVRA_FILE',
       });
+      setCachedTelegramMedia(tgRes.messageId, buffer, mimeBase);
 
       const now = new Date().toISOString();
       const fileRecord = {
@@ -2499,6 +2963,57 @@ app.post('/api/ai/image-to-text', async (req, res) => {
 // ==========================================
 
 async function startServer() {
+  // Transparently resolve local uploads (including HEIC inline transcoding and Telegram-offloaded files)
+  app.get('/uploads/:filename', async (req, res, next) => {
+    const filename = path.basename(req.params.filename);
+    const diskPath = path.join(UPLOADS_DIR, filename);
+    const isDownload = req.query.download === '1' || req.query.raw === '1';
+
+    if (fs.existsSync(diskPath)) {
+      if (!isDownload && /\.(heic|heif)$/i.test(filename)) {
+        try {
+          const stat = await fs.promises.stat(diskPath);
+          const raw = await fs.promises.readFile(diskPath);
+          const jpeg = await convertHeicToJpegCached(raw, `disk:${filename}:${stat.mtimeMs}`);
+          res.setHeader('Content-Type', 'image/jpeg');
+          res.setHeader('Content-Length', jpeg.length);
+          res.setHeader('Cache-Control', 'private, max-age=86400');
+          return res.send(jpeg);
+        } catch {
+          return next();
+        }
+      }
+      return next();
+    }
+
+    const mapped = telegramUploadMap[filename];
+    if (!mapped) {
+      return next();
+    }
+    try {
+      const fetched = await fetchTelegramMediaCached(mapped.messageId);
+      let outBuffer = fetched.buffer;
+      let outMime = fetched.mimeType || mapped.mimeType || 'application/octet-stream';
+
+      if (!isDownload && isHeicFileOrMime(outMime, filename, outBuffer)) {
+        try {
+          outBuffer = await convertHeicToJpegCached(outBuffer, `tg:${mapped.messageId}`);
+          outMime = 'image/jpeg';
+        } catch {}
+      }
+
+      if (isDownload) {
+        res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
+      }
+      res.setHeader('Content-Type', outMime);
+      res.setHeader('Content-Length', outBuffer.length);
+      res.setHeader('Cache-Control', 'private, max-age=86400');
+      return res.send(outBuffer);
+    } catch {
+      return next();
+    }
+  });
+
   // Uploaded media is served straight from disk; long cache is safe because filenames are content-unique
   app.use('/uploads', express.static(UPLOADS_DIR, { maxAge: '30d', index: false }));
 

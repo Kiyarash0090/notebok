@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, apiFetch } from '../../services/api';
+import { isHeicFile } from '../../lib/media';
 import { useBackButton } from '../../lib/useBackButton';
 
 type OcrMode = 'exact' | 'structured' | 'latex';
@@ -264,7 +265,8 @@ export const ImageToTextModal: React.FC<ImageToTextModalProps> = ({
       setImageName(file.name || 'تصویر');
       setIsLoadingImage(true);
       try {
-        const optimized = await optimizeImageForOcr(file);
+        const sourceBlob = isHeicFile(file) ? await api.convertHeicToJpegBlob(file) : file;
+        const optimized = await optimizeImageForOcr(sourceBlob);
         if (optimized.size > MAX_FALLBACK_BYTES) {
           setError('حجم این تصویر پس از بهینه‌سازی هم بیش از حد مجاز است.');
           return;
@@ -385,7 +387,7 @@ export const ImageToTextModal: React.FC<ImageToTextModalProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/*"
+            accept="image/*,.heic,.heif"
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];

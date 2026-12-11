@@ -19,6 +19,8 @@ import {
 import { VideoPlayerModal } from './VideoPlayerModule';
 import { MathRenderer } from './MathRenderer';
 import { AudioPlayer } from './blocks/AudioPlayer';
+import { isHeicFile } from '../lib/media';
+import { api } from '../services/api';
 
 export interface VisualBlock {
   id: string;
@@ -253,11 +255,21 @@ export const VisualDocumentEditor = React.forwardRef<VisualDocumentEditorRef, Vi
       }
     };
 
-    const processAndInsertMediaFile = (file: File, targetBlockId?: string) => {
+    const processAndInsertMediaFile = async (file: File, targetBlockId?: string) => {
       let type: 'image' | 'video' | 'audio' | 'document' = 'document';
-      if (file.type.startsWith('image/')) type = 'image';
+      const isImageByExt = /\.(png|jpe?g|gif|webp|svg|bmp|avif|heic|heif)$/i.test(file.name || '');
+      if (file.type.startsWith('image/') || isImageByExt) type = 'image';
       else if (file.type.startsWith('video/')) type = 'video';
       else if (file.type.startsWith('audio/')) type = 'audio';
+
+      let blobToRead: Blob = file;
+      if (isHeicFile(file)) {
+        try {
+          blobToRead = await api.convertHeicToJpegBlob(file);
+        } catch {
+          blobToRead = file;
+        }
+      }
 
       const reader = new FileReader();
       reader.onload = () => {
@@ -317,7 +329,7 @@ export const VisualDocumentEditor = React.forwardRef<VisualDocumentEditorRef, Vi
           el?.focus();
         }, 60);
       };
-      reader.readAsDataURL(file);
+      reader.readAsDataURL(blobToRead);
     };
 
     const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>, blockId: string) => {

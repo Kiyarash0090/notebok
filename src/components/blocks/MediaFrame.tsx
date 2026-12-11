@@ -15,6 +15,7 @@ import { VideoPlayer } from './VideoPlayer';
 import { AudioPlayer } from './AudioPlayer';
 import { useDocumentViewer } from '../../context/DocumentViewerContext';
 import { isOfficeFile, isViewableDocument, getDocumentBadgeInfo } from '../../lib/fileViewerUtils';
+import { isHeicFile } from '../../lib/media';
 
 
 interface MediaFrameProps {
@@ -108,12 +109,23 @@ export const MediaFrame: React.FC<MediaFrameProps> = ({
     }
   };
 
+  const displayUrl = attachment.localPreviewUrl || attachment.url;
+  const isImageAttachment = attachment.type === 'image' || (attachment.type === 'document' && isHeicFile(attachment));
+
   const body = () => {
-    if (attachment.type === 'image') {
+    if (isImageAttachment) {
+      if (!displayUrl) {
+        return (
+          <div className="flex flex-col items-center justify-center gap-2 py-10 px-4 rounded-2xl border border-[#E1E4D5] dark:border-[#43493E] bg-[#F5F6EE] dark:bg-[#1C1C17] text-xs text-[#5E6258] dark:text-[#8F9285]">
+            <div className="w-7 h-7 rounded-full border-2 border-[#4A6D22]/30 border-t-[#4A6D22] dark:border-[#D0E8B2]/30 dark:border-t-[#D0E8B2] animate-spin" />
+            <span>در حال پردازش و آماده‌سازی تصویر...</span>
+          </div>
+        );
+      }
       return (
         <div className="group/media relative overflow-hidden rounded-2xl border border-[#E1E4D5] dark:border-[#43493E] bg-black/5 dark:bg-white/5">
           <img
-            src={attachment.url}
+            src={displayUrl}
             alt={caption || attachment.name}
             className={`w-full h-auto block ${
               compact ? 'max-h-44 object-cover object-center' : ''
@@ -123,7 +135,7 @@ export const MediaFrame: React.FC<MediaFrameProps> = ({
           {onZoom && (
             <button
               type="button"
-              onClick={() => onZoom(attachment.url)}
+              onClick={() => onZoom(displayUrl)}
               className="absolute top-2 left-2 p-1.5 rounded-xl bg-black/50 text-white opacity-0 group-hover/media:opacity-100 focus-visible:opacity-100 transition-opacity"
               title="نمایش در اندازه کامل"
             >
@@ -137,7 +149,7 @@ export const MediaFrame: React.FC<MediaFrameProps> = ({
     if (attachment.type === 'video') {
       return (
         <VideoPlayer
-          src={attachment.url}
+          src={displayUrl}
           initialMuted={compact}
           compact={compact}
         />
@@ -147,7 +159,7 @@ export const MediaFrame: React.FC<MediaFrameProps> = ({
     if (attachment.type === 'audio') {
       return (
         <AudioPlayer
-          src={attachment.url}
+          src={displayUrl}
           title={caption || attachment.name}
           duration={attachment.duration}
           compact={compact}

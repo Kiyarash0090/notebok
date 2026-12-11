@@ -216,29 +216,29 @@ export const TelegramModal: React.FC<TelegramModalProps> = ({ isOpen, onClose, o
                   <span>چرا ذخیره‌سازی ابری تلگرام با MTProto؟</span>
                 </div>
                 <p className="text-xs text-[#5E6258] dark:text-[#8F9285] leading-relaxed">
-                  با فعال کردن این قابلیت، تمام فایل‌ها (عکس، ویدیو، ویس، سند) و نسخه پشتیبان دیتابیس مستقیماً در کانال خصوصی تلگرام شما ذخیره می‌شوند. مصرف دیسک سرور به **صفر مگابایت** می‌رسد و سقف ۵۰ مگابایت Bot API حذف شده و فایل‌ها تا **۲ گیگابایت** قابل ذخیره هستند!
+                  با فعال کردن این قابلیت، تمام فایل‌ها (عکس، ویدیو، ویس، سند) و نسخه پشتیبان دیتابیس مستقیماً در کانال خصوصی تلگرام شما ذخیره می‌شوند. مصرف دیسک سرور به <strong>صفر مگابایت</strong> می‌رسد و سقف ۵۰ مگابایت Bot API حذف شده و فایل‌ها تا <strong>۲ گیگابایت</strong> قابل ذخیره هستند!
                 </p>
               </div>
 
               {/* Main Toggle */}
-              <div className="flex items-center justify-between p-4 bg-[#F5F6EE] dark:bg-[#12140E] rounded-2xl border border-[#E1E4D5] dark:border-[#43493E]">
-                <div className="space-y-0.5">
+              <div className="flex items-center justify-between gap-3 p-4 bg-[#F5F6EE] dark:bg-[#12140E] rounded-2xl border border-[#E1E4D5] dark:border-[#43493E]">
+                <div className="space-y-0.5 min-w-0">
                   <div className="font-bold text-sm flex items-center gap-2">
-                    <Cloud className="w-4 h-4 text-[#0088cc]" />
+                    <Cloud className="w-4 h-4 text-[#0088cc] shrink-0" />
                     <span>فعال‌سازی ذخیره‌سازی ابری تلگرام</span>
                   </div>
                   <div className="text-xs text-[#5E6258] dark:text-[#8F9285]">
                     ارسال خودکار تمامی آپلودهای جدید به کانال تلگرام
                   </div>
                 </div>
-                <label className="relative inline-flex items-center cursor-pointer">
+                <label className="relative inline-flex items-center cursor-pointer shrink-0" dir="ltr">
                   <input
                     type="checkbox"
                     checked={config.enabled}
-                    onChange={(e) => setConfig({ ...config, enabled: e.target.checked })}
+                    onChange={(e) => setConfig((prev) => ({ ...prev, enabled: e.target.checked }))}
                     className="sr-only peer"
                   />
-                  <div className="w-11 h-6 bg-gray-300 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:right-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#0088cc]"></div>
+                  <div className="w-11 h-6 bg-gray-300 dark:bg-gray-700 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-[#0088cc]/40 rounded-full peer peer-checked:bg-[#0088cc] after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-transform after:duration-200 peer-checked:after:translate-x-5 peer-checked:after:border-white"></div>
                 </label>
               </div>
 

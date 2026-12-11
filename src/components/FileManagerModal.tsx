@@ -59,7 +59,7 @@ type SortKey = 'newest' | 'name' | 'size';
 type ViewMode = 'grid' | 'list';
 
 const ARCHIVE_EXTENSIONS = ['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz', 'tgz'];
-const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'bmp', 'avif'];
+const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'bmp', 'avif', 'heic', 'heif'];
 const VIDEO_EXTENSIONS = ['mp4', 'webm', 'mov', 'mkv', 'avi', 'm4v'];
 
 function formatBytes(bytes: number): string {
@@ -516,7 +516,11 @@ export const FileManagerModal: React.FC<FileManagerModalProps> = ({
     setDownloadingId(file.id);
     setError(null);
     try {
-      const res = file.url.startsWith('/api/') ? await apiFetch(file.url) : await fetch(file.url);
+      const downloadUrl =
+        file.url.startsWith('/api/telegram/file/')
+          ? `${file.url}${file.url.includes('?') ? '&' : '?'}download=1`
+          : file.url;
+      const res = downloadUrl.startsWith('/api/') ? await apiFetch(downloadUrl) : await fetch(downloadUrl);
       if (!res.ok) throw new Error('فایل برای دانلود در دسترس نیست');
       const blob = await res.blob();
       const blobUrl = URL.createObjectURL(blob);
@@ -558,7 +562,7 @@ export const FileManagerModal: React.FC<FileManagerModalProps> = ({
       }
       const rawBlob = await res.blob();
       const typedBlob =
-        file.mimeType && rawBlob.type !== file.mimeType
+        (!rawBlob.type || rawBlob.type === 'application/octet-stream') && file.mimeType
           ? new Blob([rawBlob], { type: file.mimeType })
           : rawBlob;
 

@@ -199,7 +199,7 @@ export const api = {
     return data.note;
   },
 
-  // Media uploads — the file lands on disk and we store only its URL on the note
+  // Media uploads — streams raw binary to disk (no Base64 bloat) and stores only its URL on the note
   async uploadFile(
     file: File,
     duration?: number,
@@ -211,142 +211,121 @@ export const api = {
         return reject(new DOMException('آپلود توسط کاربر لغو شد', 'AbortError'));
       }
 
+      const totalSize = file.size || 0;
       onProgress?.({
         percent: 5,
         loadedBytes: 0,
-        totalBytes: file.size,
-        stage: 'reading',
+        totalBytes: totalSize,
+        stage: 'uploading',
       });
 
-      const reader = new FileReader();
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/uploads');
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name || 'file'));
+      xhr.setRequestHeader('X-File-Mime', file.type || 'application/octet-stream');
+      if (duration !== undefined && Number.isFinite(duration)) {
+        xhr.setRequestHeader('X-File-Duration', String(duration));
+      }
+      const token = getAuthToken();
+      if (token) {
+        xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      }
 
-      const onAbort = () => {
-        reader.abort();
+      let settled = false;
+      const cleanup = () => {
+        signal?.removeEventListener('abort', onXhrAbort);
+      };
+
+      const onXhrAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        xhr.abort();
         reject(new DOMException('آپلود توسط کاربر لغو شد', 'AbortError'));
       };
 
-      signal?.addEventListener('abort', onAbort, { once: true });
+      signal?.addEventListener('abort', onXhrAbort, { once: true });
 
-      reader.onprogress = (e) => {
-        if (e.lengthComputable) {
-          const readPct = Math.round((e.loaded / e.total) * 20);
-          onProgress?.({
-            percent: Math.min(readPct, 20),
-            loadedBytes: e.loaded,
-            totalBytes: file.size,
-            stage: 'reading',
-          });
-        }
+      xhr.upload.onprogress = (e) => {
+        if (settled || !e.lengthComputable) return;
+        const ratio = e.total > 0 ? e.loaded / e.total : 1;
+        const uploadPct = Math.min(92, 5 + Math.round(ratio * 87));
+        onProgress?.({
+          percent: uploadPct,
+          loadedBytes: Math.min(totalSize, e.loaded),
+          totalBytes: totalSize,
+          stage: e.loaded >= e.total ? 'processing' : 'uploading',
+        });
       };
 
-      reader.onerror = () => {
-        signal?.removeEventListener('abort', onAbort);
+      xhr.upload.onloadend = () => {
+        if (settled || xhr.readyState === XMLHttpRequest.DONE) return;
         onProgress?.({
-          percent: 0,
-          loadedBytes: 0,
-          totalBytes: file.size,
-          stage: 'error',
+          percent: 95,
+          loadedBytes: totalSize,
+          totalBytes: totalSize,
+          stage: 'processing',
         });
-        reject(new Error('خطا در خواندن فایل'));
       };
 
-      reader.onload = () => {
-        signal?.removeEventListener('abort', onAbort);
-        if (signal?.aborted) {
-          return reject(new DOMException('آپلود توسط کاربر لغو شد', 'AbortError'));
-        }
-
-        onProgress?.({
-          percent: 20,
-          loadedBytes: file.size,
-          totalBytes: file.size,
-          stage: 'uploading',
-        });
-
-        const dataUrl = String(reader.result);
-        const payload = JSON.stringify({ dataUrl, name: file.name, duration });
-
-        const xhr = new XMLHttpRequest();
-        xhr.open('POST', '/api/uploads');
-        xhr.setRequestHeader('Content-Type', 'application/json');
-        const token = getAuthToken();
-        if (token) {
-          xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-        }
-
-        const onXhrAbort = () => {
-          xhr.abort();
-          reject(new DOMException('آپلود توسط کاربر لغو شد', 'AbortError'));
-        };
-
-        signal?.addEventListener('abort', onXhrAbort, { once: true });
-
-        xhr.upload.onprogress = (e) => {
-          if (e.lengthComputable) {
-            const uploadPct = 20 + Math.round((e.loaded / e.total) * 75);
+      xhr.onload = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            const data = JSON.parse(xhr.responseText);
             onProgress?.({
-              percent: Math.min(uploadPct, 95),
-              loadedBytes: Math.round((e.loaded / e.total) * file.size),
-              totalBytes: file.size,
-              stage: 'uploading',
+              percent: 100,
+              loadedBytes: totalSize,
+              totalBytes: totalSize,
+              stage: 'done',
             });
+            resolve(data.attachment);
+          } catch {
+            reject(new Error('خطا در پردازش پاسخ سرور'));
           }
-        };
-
-        xhr.onload = () => {
-          signal?.removeEventListener('abort', onXhrAbort);
-          if (xhr.status >= 200 && xhr.status < 300) {
-            try {
-              const data = JSON.parse(xhr.responseText);
-              onProgress?.({
-                percent: 100,
-                loadedBytes: file.size,
-                totalBytes: file.size,
-                stage: 'done',
-              });
-              resolve(data.attachment);
-            } catch {
-              reject(new Error('خطا در پردازش پاسخ سرور'));
-            }
-          } else {
-            if (xhr.status === 401) {
-              notifyUnauthorized();
-            }
-            try {
-              const data = JSON.parse(xhr.responseText);
-              onProgress?.({
-                percent: 0,
-                loadedBytes: 0,
-                totalBytes: file.size,
-                stage: 'error',
-              });
-              reject(new Error(data.error || 'خطا در بارگذاری فایل'));
-            } catch {
-              reject(new Error('خطا در بارگذاری فایل'));
-            }
+        } else {
+          if (xhr.status === 401) {
+            notifyUnauthorized();
           }
-        };
-
-        xhr.onerror = () => {
-          signal?.removeEventListener('abort', onXhrAbort);
           onProgress?.({
             percent: 0,
             loadedBytes: 0,
-            totalBytes: file.size,
+            totalBytes: totalSize,
             stage: 'error',
           });
-          reject(new Error('خطای شبکه در بارگذاری فایل به سرور'));
-        };
-
-        xhr.onabort = () => {
-          signal?.removeEventListener('abort', onXhrAbort);
-          reject(new DOMException('آپلود توسط کاربر لغو شد', 'AbortError'));
-        };
-
-        xhr.send(payload);
+          try {
+            const data = JSON.parse(xhr.responseText);
+            reject(new Error(data.error || 'خطا در بارگذاری فایل'));
+          } catch {
+            reject(new Error('خطا در بارگذاری فایل'));
+          }
+        }
       };
 
-      reader.readAsDataURL(file);
+      xhr.onerror = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        onProgress?.({
+          percent: 0,
+          loadedBytes: 0,
+          totalBytes: totalSize,
+          stage: 'error',
+        });
+        reject(new Error('خطای شبکه در بارگذاری فایل به سرور'));
+      };
+
+      xhr.onabort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new DOMException('آپلود توسط کاربر لغو شد', 'AbortError'));
+      };
+
+      xhr.send(file);
     });
   },
 
@@ -363,6 +342,17 @@ export const api = {
   ): Promise<NoteAttachment> {
     const file = new File([blob], name, { type: blob.type || 'application/octet-stream' });
     return api.uploadFile(file, duration, onProgress, signal);
+  },
+
+  async convertHeicToJpegBlob(blob: Blob, signal?: AbortSignal): Promise<Blob> {
+    const res = await apiFetch('/api/uploads/convert-heic', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: blob,
+      signal,
+    });
+    if (!res.ok) await readError(res, 'خطا در تبدیل تصویر HEIC');
+    return res.blob();
   },
 
   // Rewrites the text content of an already-uploaded text file.

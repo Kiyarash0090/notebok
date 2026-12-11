@@ -17,6 +17,7 @@ export interface NoteAttachment {
   mimeType: string;
   size: number;
   url: string; // /uploads/<file> served by the API, or a legacy base64 data URL
+  localPreviewUrl?: string; // transient blob: URL kept only in-memory while editing for zero-flicker rendering
   duration?: number;
   position?: AttachmentPosition;
   createdAt: string;

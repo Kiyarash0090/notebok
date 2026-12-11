@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { MediaGalleryItem, NoteAttachment } from '../../types';
+import { isHeicFile } from '../../lib/media';
 
 // Measure image/video intrinsic sizes and pick a uniform frame (the largest
 // media's aspect) so switching pages never shifts the layout.
@@ -14,8 +15,11 @@ function useGalleryRatio(items: MediaGalleryItem[], attachments: NoteAttachment[
       if (!cancelled) setRatio(Math.max(0.5, Math.min(1.6, max || 0.75)));
     };
     const track = (att: NoteAttachment) => {
+      const mediaUrl = att.localPreviewUrl || att.url;
+      if (!mediaUrl) return;
       pending++;
-      if (att.type === 'image') {
+      const isImg = att.type === 'image' || (att.type === 'document' && isHeicFile(att));
+      if (isImg) {
         const img = new Image();
         img.onload = () => {
           max = Math.max(max, img.naturalHeight / Math.max(1, img.naturalWidth));
@@ -24,7 +28,7 @@ function useGalleryRatio(items: MediaGalleryItem[], attachments: NoteAttachment[
         img.onerror = () => {
           if (!--pending) finish();
         };
-        img.src = att.url;
+        img.src = mediaUrl;
       } else if (att.type === 'video') {
         const v = document.createElement('video');
         v.preload = 'metadata';
@@ -35,7 +39,7 @@ function useGalleryRatio(items: MediaGalleryItem[], attachments: NoteAttachment[
         v.onerror = () => {
           if (!--pending) finish();
         };
-        v.src = att.url;
+        v.src = mediaUrl;
       } else {
         pending--;
       }
@@ -74,7 +78,7 @@ export const GalleryFrame: React.FC<GalleryFrameProps> = ({ items, attachments, 
   // galleries hug their cards instead of reserving an empty 4:3 box.
   const hasImageOrVideo = items.some((item) => {
     const a = attachments.find((x) => x.id === item.attachmentId);
-    return a && (a.type === 'image' || a.type === 'video');
+    return a && (a.type === 'image' || a.type === 'video' || (a.type === 'document' && isHeicFile(a)));
   });
   const frameStyle = hasImageOrVideo
     ? { aspectRatio: String(1 / ratio), maxHeight: '72vh' }

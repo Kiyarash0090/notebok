@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, ImagePlus, RefreshCw, ScanText, Trash2 } fro
 import { MediaGalleryItem, NoteAttachment } from '../../types';
 import { MediaFrame } from '../blocks/MediaFrame';
 import { GalleryFrame } from '../blocks/GalleryFrame';
+import { isHeicFile } from '../../lib/media';
 
 interface MediaGalleryEditorProps {
   items: MediaGalleryItem[];
@@ -45,9 +46,21 @@ export const MediaGalleryEditor: React.FC<MediaGalleryEditorProps> = ({
     'flex items-center gap-1 px-1.5 py-0.5 rounded-lg text-[10px] font-bold text-[#5E6258] dark:text-[#8F9285] hover:bg-[#E8ECE0] dark:hover:bg-[#23261F] transition-colors';
 
   const renderItem = (it: MediaGalleryItem, att: NoteAttachment) => {
-    if (att.type === 'image') return <img src={att.url} alt="" className="max-w-full max-h-full object-contain mx-auto block select-none" />;
+    const mediaUrl = att.localPreviewUrl || att.url;
+    const isImg = att.type === 'image' || (att.type === 'document' && isHeicFile(att));
+    if (isImg) {
+      if (!mediaUrl) {
+        return (
+          <div className="w-full h-full flex flex-col items-center justify-center gap-2 text-xs text-[#5E6258] dark:text-[#8F9285]">
+            <div className="w-7 h-7 rounded-full border-2 border-[#4A6D22]/30 border-t-[#4A6D22] dark:border-[#D0E8B2]/30 dark:border-t-[#D0E8B2] animate-spin" />
+            <span>در حال آماده‌سازی تصویر...</span>
+          </div>
+        );
+      }
+      return <img src={mediaUrl} alt="" className="max-w-full max-h-full object-contain mx-auto block select-none" />;
+    }
     if (att.type === 'video')
-      return <video src={att.url} controls preload="metadata" className="max-w-full max-h-full object-contain mx-auto block" />;
+      return <video src={mediaUrl} controls preload="metadata" className="max-w-full max-h-full object-contain mx-auto block" />;
     return <MediaFrame attachment={att} editable />;
   };
 
@@ -94,7 +107,7 @@ export const MediaGalleryEditor: React.FC<MediaGalleryEditorProps> = ({
                 <RefreshCw className="w-3.5 h-3.5" />
                 جایگزینی
               </button>
-              {onExtractImageText && currentAttachment?.type === 'image' && (
+              {onExtractImageText && currentAttachment && (currentAttachment.type === 'image' || isHeicFile(currentAttachment)) && (
                 <button
                   type="button"
                   className={`${controlBtn} !text-[#4A6D22] dark:!text-[#D0E8B2]`}

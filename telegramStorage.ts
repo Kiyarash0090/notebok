@@ -133,9 +133,11 @@ function saveSession(sessionStr: string): void {
 let activeClient: TelegramClient | null = null;
 let activeClientConfigKey = '';
 let activeClientConnected = false;
+let connectingPromise: Promise<TelegramClient> | null = null;
+let connectingConfigKey = '';
 let activeOperationsCount = 0;
 let idleDisconnectTimer: NodeJS.Timeout | null = null;
-const IDLE_TIMEOUT_MS = 25000; // 25 seconds of inactivity closes connection to free 100% resources
+const IDLE_TIMEOUT_MS = 120000; // Keep warm for 2 minutes so consecutive uploads/reads avoid re-handshaking
 
 function beginTelegramOp(): void {
   activeOperationsCount++;
@@ -165,7 +167,7 @@ export function resetTelegramIdleTimer(): void {
     if (activeOperationsCount > 0) return;
     if (activeClient) {
       try {
-        console.log('Telegram MTProto client idle: disconnecting to save 100% server resources.');
+        console.log('Telegram MTProto client idle: disconnecting to save server resources.');
         await activeClient.disconnect();
       } catch (err: any) {
         console.warn('Error during Telegram idle disconnect:', err.message);
@@ -209,37 +211,53 @@ export async function getTelegramClient(customConfig?: TelegramConfig): Promise<
     return activeClient;
   }
 
-  // Close previous if config changed
-  if (activeClient) {
-    try {
-      await activeClient.disconnect();
-    } catch {}
-    activeClient = null;
+  if (connectingPromise && connectingConfigKey === configKey) {
+    return connectingPromise;
   }
 
-  const savedSession = getSavedSession();
-  const stringSession = new StringSession(savedSession);
+  connectingConfigKey = configKey;
+  connectingPromise = (async () => {
+    // Close previous if config changed
+    if (activeClient) {
+      try {
+        await activeClient.disconnect();
+      } catch {}
+      activeClient = null;
+      activeClientConnected = false;
+      activeClientConfigKey = '';
+    }
 
-  const client = new TelegramClient(stringSession, cfg.apiId, cfg.apiHash, {
-    connectionRetries: 5,
-    useWSS: false,
-  });
+    const savedSession = getSavedSession();
+    const stringSession = new StringSession(savedSession);
 
-  await client.start({
-    botAuthToken: cfg.botToken,
-  });
+    const client = new TelegramClient(stringSession, cfg.apiId, cfg.apiHash, {
+      connectionRetries: 5,
+      useWSS: false,
+    });
 
-  const sessionStr = client.session.save() as unknown as string;
-  if (sessionStr) {
-    saveSession(sessionStr);
+    await client.start({
+      botAuthToken: cfg.botToken,
+    });
+
+    const sessionStr = client.session.save() as unknown as string;
+    if (sessionStr) {
+      saveSession(sessionStr);
+    }
+
+    activeClient = client;
+    activeClientConnected = true;
+    activeClientConfigKey = configKey;
+
+    resetTelegramIdleTimer();
+    return client;
+  })();
+
+  try {
+    return await connectingPromise;
+  } finally {
+    connectingPromise = null;
+    connectingConfigKey = '';
   }
-
-  activeClient = client;
-  activeClientConnected = true;
-  activeClientConfigKey = configKey;
-
-  resetTelegramIdleTimer();
-  return client;
 }
 
 /**
@@ -303,11 +321,14 @@ export async function uploadFileToTelegram(
         ? `${(buffer.length / (1024 * 1024)).toFixed(2)} MB`
         : `${Math.max(1, Math.round(buffer.length / 1024))} KB`;
 
+    // Small/medium files fit in 1-2 MTProto parts; 1 worker avoids spawning 4 extra DC sockets.
+    const workers = buffer.length > 512 * 1024 ? 4 : 1;
+
     const sentMessage = await client.sendFile(cfg.chatId, {
       file: toUpload,
       forceDocument: options.forceDocument ?? false,
       caption: `📦 **[${tag}]**\n📄 نام: \`${originalName}\`\n⚖️ حجم: ${sizeLabel}\n⏱️ تاریخ: ${new Date().toISOString()}`,
-      workers: 4,
+      workers,
     });
 
     return {

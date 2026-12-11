@@ -35,7 +35,7 @@ import {
   pruneEmptyBlocks,
   unifyParagraphBlocks,
 } from '../../lib/blocks';
-import { BatchUploadProgress, pickMediaFiles, uploadMediaFiles } from '../../lib/media';
+import { BatchUploadProgress, isHeicFile, pickMediaFiles, uploadMediaFiles } from '../../lib/media';
 import { UploadProgressBar } from '../UploadProgressBar';
 import { applyMark } from '../../lib/marks';
 import { editorHtmlToMarkdown, getActiveMarksAtSelection, HighlightColorId } from '../../lib/richText';
@@ -90,8 +90,37 @@ function buildPayloadSignature(p: Partial<Note>): string {
     isImportant: !!p.isImportant,
     tags: p.tags || [],
     summary: p.summary || '',
-    attachments: p.attachments || [],
+    attachments: (p.attachments || []).map(({ localPreviewUrl: _lp, ...rest }) => rest),
   });
+}
+
+function inferAttachmentType(mime: string, name: string): NoteAttachment['type'] {
+  const lowerMime = (mime || '').toLowerCase();
+  const lowerName = (name || '').toLowerCase();
+  if (lowerMime.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|heic|heif|bmp)$/.test(lowerName)) return 'image';
+  if (lowerMime.startsWith('video/') || /\.(mp4|webm|mov|mkv|avi)$/.test(lowerName)) return 'video';
+  if (lowerMime.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|weba|aac|flac)$/.test(lowerName)) return 'audio';
+  return 'document';
+}
+
+function createPendingAttachment(file: Blob, explicitName?: string): { attachment: NoteAttachment; objectUrl: string } {
+  const name = explicitName || (file instanceof File ? file.name : 'فایل') || 'فایل';
+  const mimeType = file.type || 'application/octet-stream';
+  const heic = isHeicFile({ name, mimeType });
+  const objectUrl = heic ? '' : URL.createObjectURL(file);
+  const id = `pending_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  return {
+    objectUrl,
+    attachment: {
+      id,
+      name,
+      type: inferAttachmentType(mimeType, name),
+      mimeType: heic && mimeType === 'application/octet-stream' ? 'image/heic' : mimeType,
+      size: file.size || 0,
+      url: objectUrl,
+      createdAt: new Date().toISOString(),
+    },
+  };
 }
 
 type ViewMode = 'edit' | 'preview';
@@ -403,6 +432,81 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   // Upload progress tracking
   const [uploadProgress, setUploadProgress] = useState<BatchUploadProgress | null>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
+  const pendingObjectUrlsRef = useRef<Map<string, string>>(new Map());
+
+  const registerPendingUrl = useCallback((pendingId: string, objectUrl: string) => {
+    if (!objectUrl) return;
+    pendingObjectUrlsRef.current.set(pendingId, objectUrl);
+  }, []);
+
+  const revokePendingUrl = useCallback((pendingId: string) => {
+    const objUrl = pendingObjectUrlsRef.current.get(pendingId);
+    if (objUrl) {
+      URL.revokeObjectURL(objUrl);
+      pendingObjectUrlsRef.current.delete(pendingId);
+    }
+  }, []);
+
+  const revokeAllPendingUrls = useCallback(() => {
+    pendingObjectUrlsRef.current.forEach((objUrl) => URL.revokeObjectURL(objUrl));
+    pendingObjectUrlsRef.current.clear();
+  }, []);
+
+  const replacePendingAttachment = useCallback(
+    (pendingId: string, uploaded: NoteAttachment) => {
+      const objUrl = pendingObjectUrlsRef.current.get(pendingId);
+      if (objUrl) {
+        pendingObjectUrlsRef.current.delete(pendingId);
+        pendingObjectUrlsRef.current.set(uploaded.id, objUrl);
+      }
+      const enriched: NoteAttachment = objUrl ? { ...uploaded, localPreviewUrl: objUrl } : uploaded;
+      setAttachments((prev) => {
+        const exists = prev.some((a) => a.id === pendingId);
+        return exists ? prev.map((a) => (a.id === pendingId ? enriched : a)) : [...prev, enriched];
+      });
+      setBlocks((prev) =>
+        prev.map((b) => {
+          if (b.type === 'media' && b.attachmentId === pendingId) {
+            return { ...b, attachmentId: uploaded.id };
+          }
+          if (b.type === 'mediaGallery' && b.gallery?.items?.some((it) => it.attachmentId === pendingId)) {
+            return {
+              ...b,
+              gallery: {
+                items: b.gallery.items.map((it) =>
+                  it.attachmentId === pendingId ? { ...it, attachmentId: uploaded.id } : it
+                ),
+              },
+            };
+          }
+          return b;
+        })
+      );
+    },
+    []
+  );
+
+  const removePendingAttachment = useCallback(
+    (pendingId: string) => {
+      revokePendingUrl(pendingId);
+      setAttachments((prev) => prev.filter((a) => a.id !== pendingId));
+      setBlocks((prev) => {
+        const next: NoteBlock[] = [];
+        for (const b of prev) {
+          if (b.type === 'media' && b.attachmentId === pendingId) continue;
+          if (b.type === 'mediaGallery' && b.gallery?.items) {
+            const filtered = b.gallery.items.filter((it) => it.attachmentId !== pendingId);
+            if (filtered.length === 0) continue;
+            next.push({ ...b, gallery: { items: filtered } });
+            continue;
+          }
+          next.push(b);
+        }
+        return next.length > 0 ? next : [createBlock('paragraph')];
+      });
+    },
+    [revokePendingUrl]
+  );
 
   const handleCancelUpload = useCallback(() => {
     if (uploadAbortRef.current) {
@@ -491,6 +595,12 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         clearTimeout(savedTimerRef.current);
         savedTimerRef.current = null;
       }
+      if (uploadAbortRef.current) {
+        uploadAbortRef.current.abort();
+        uploadAbortRef.current = null;
+      }
+      setUploadProgress(null);
+      revokeAllPendingUrls();
       lastPersistedSigRef.current = '';
       setNoteId(null);
       setTitle('');
@@ -694,9 +804,23 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     return blocks;
   }, [blocks, matchingBlocks, filterMatchesOnly, searchQuery]);
 
-  // Build the payload from current blocks, dropping the empty placeholders
+  // Build the payload from current blocks, dropping empty placeholders & transient pending uploads
   const payload = useMemo<Partial<Note>>(() => {
-    const cleaned = pruneEmptyBlocks(blocks);
+    const persistedAttachments = attachments
+      .filter((a) => !a.id.startsWith('pending_'))
+      .map(({ localPreviewUrl: _lp, ...rest }) => rest);
+    const sanitizedBlocks = blocks
+      .map((b) => {
+        if (b.type === 'media' && b.attachmentId?.startsWith('pending_')) return null;
+        if (b.type === 'mediaGallery' && b.gallery?.items) {
+          const persistedItems = b.gallery.items.filter((it) => !it.attachmentId.startsWith('pending_'));
+          if (persistedItems.length === 0) return null;
+          return { ...b, gallery: { items: persistedItems } };
+        }
+        return b;
+      })
+      .filter((b): b is NoteBlock => b !== null);
+    const cleaned = pruneEmptyBlocks(sanitizedBlocks);
     return {
       title,
       content: blocksToPlainText(cleaned),
@@ -708,7 +832,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       isImportant,
       tags,
       summary,
-      attachments,
+      attachments: persistedAttachments,
       checklists: cleaned.filter((b) => b.type === 'checklist').flatMap((b) => b.items || []),
     };
   }, [title, blocks, categoryId, color, importance, isPinned, isImportant, tags, summary, attachments]);
@@ -772,6 +896,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const handleSave = useCallback(
     async (reason?: string) => {
       if (savingRef.current || !isOpenRef.current) return;
+      if (uploadAbortRef.current && reason !== 'ذخیره خودکار') {
+        setError('آپلود فایل در حال انجام است؛ لطفاً تا پایان آپلود صبر کنید.');
+        return;
+      }
       const sessionAtStart = sessionIdRef.current;
       const targetNoteId = noteId;
       const propNoteId = notePropIdRef.current;
@@ -834,10 +962,11 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   useEffect(() => {
     handleSaveRef.current = handleSave;
   });
-  // Clear any pending "saved" toast timer on unmount.
+  // Clear any pending "saved" toast timer and transient object URLs on unmount.
   useEffect(() => () => {
     if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
-  }, []);
+    revokeAllPendingUrls();
+  }, [revokeAllPendingUrls]);
 
   // Autosave: debounce only when the note has actual unsaved edits; skip while closed or empty.
   useEffect(() => {
@@ -1358,27 +1487,49 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     [focusBlockTarget]
   );
 
-  // Unified toolbar action: pick files and insert at the cursor position
+  // Unified toolbar action: pick files and insert immediately with optimistic preview
   const handleAddMedia = useCallback(async () => {
     const anchorSnap = selectionAnchorRef.current;
     const blockSnap = lastActiveBlockIdRef.current;
     const files = await pickMediaFiles(true);
     if (!files.length) return;
+
+    const pendingItems = files.map((f) => createPendingAttachment(f));
+    pendingItems.forEach((p) => registerPendingUrl(p.attachment.id, p.objectUrl));
+    const completedPendingIds = new Set<string>();
+
+    setAttachments((prev) => [...prev, ...pendingItems.map((p) => p.attachment)]);
+    const created = createBlock('mediaGallery', {
+      gallery: { items: pendingItems.map((p) => ({ attachmentId: p.attachment.id })) },
+    });
+    insertBlocksAtAnchor([created], {
+      anchor: anchorSnap,
+      fallbackBlockId: blockSnap,
+      focusMode: 'after',
+    });
+
     const controller = new AbortController();
     uploadAbortRef.current = controller;
     try {
-      const uploaded = await uploadMediaFiles(files, (p) => setUploadProgress(p), controller.signal);
-      setAttachments((prev) => [...prev, ...uploaded]);
-      const created = createBlock('mediaGallery', {
-        gallery: { items: uploaded.map((u) => ({ attachmentId: u.id })) },
-      });
-      insertBlocksAtAnchor([created], {
-        anchor: anchorSnap,
-        fallbackBlockId: blockSnap,
-        focusMode: 'after',
-      });
+      await uploadMediaFiles(
+        files,
+        (p) => setUploadProgress(p),
+        controller.signal,
+        (uploaded, idx) => {
+          const pendingId = pendingItems[idx]?.attachment.id;
+          if (pendingId) {
+            completedPendingIds.add(pendingId);
+            replacePendingAttachment(pendingId, uploaded);
+          }
+        }
+      );
       setTimeout(() => setUploadProgress(null), 1800);
     } catch (err: any) {
+      pendingItems.forEach((p) => {
+        if (!completedPendingIds.has(p.attachment.id)) {
+          removePendingAttachment(p.attachment.id);
+        }
+      });
       if (err?.name === 'AbortError') return;
       setError(err.message || 'خطا در بارگذاری فایل');
       setUploadProgress({
@@ -1395,7 +1546,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     } finally {
       uploadAbortRef.current = null;
     }
-  }, [insertBlocksAtAnchor]);
+  }, [insertBlocksAtAnchor, registerPendingUrl, replacePendingAttachment, removePendingAttachment]);
 
   const handlePickMedia = useCallback(
     async (bid?: string) => {
@@ -1404,25 +1555,45 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       const files = await pickMediaFiles(false);
       const file = files[0];
       if (!file) return;
+
+      const pending = createPendingAttachment(file);
+      registerPendingUrl(pending.attachment.id, pending.objectUrl);
+      const oldBlock = bid ? blocksRef.current.find((b) => b.id === bid) : undefined;
+      const oldAttId = oldBlock?.attachmentId;
+
+      setAttachments((prev) => [...prev, pending.attachment]);
+      if (bid) {
+        setBlocks((prev) =>
+          prev.map((b) => (b.id === bid ? { ...b, type: 'media' as const, attachmentId: pending.attachment.id } : b))
+        );
+      } else {
+        const created = createBlock('media', { attachmentId: pending.attachment.id });
+        insertBlocksAtAnchor([created], {
+          anchor: anchorSnap,
+          fallbackBlockId: blockSnap,
+          focusMode: 'after',
+        });
+      }
+
       const controller = new AbortController();
       uploadAbortRef.current = controller;
       try {
         const uploaded = (await uploadMediaFiles([file], (p) => setUploadProgress(p), controller.signal))[0];
-        setAttachments((prev) => [...prev, uploaded]);
-        if (bid) {
-          const old = blocksRef.current.find((b) => b.id === bid);
-          if (old?.attachmentId && old.attachmentId !== uploaded.id) pendingOrphanRef.current.push(old.attachmentId);
-          setBlocks((prev) => prev.map((b) => (b.id === bid ? { ...b, type: 'media' as const, attachmentId: uploaded.id } : b)));
-        } else {
-          const created = createBlock('media', { attachmentId: uploaded.id });
-          insertBlocksAtAnchor([created], {
-            anchor: anchorSnap,
-            fallbackBlockId: blockSnap,
-            focusMode: 'after',
-          });
+        replacePendingAttachment(pending.attachment.id, uploaded);
+        if (bid && oldAttId && oldAttId !== uploaded.id) {
+          pendingOrphanRef.current.push(oldAttId);
         }
         setTimeout(() => setUploadProgress(null), 1800);
       } catch (err: any) {
+        if (bid) {
+          revokePendingUrl(pending.attachment.id);
+          setAttachments((prev) => prev.filter((a) => a.id !== pending.attachment.id));
+          setBlocks((prev) =>
+            prev.map((b) => (b.id === bid ? { ...b, attachmentId: oldAttId } : b))
+          );
+        } else {
+          removePendingAttachment(pending.attachment.id);
+        }
         if (err?.name === 'AbortError') return;
         setError(err.message || 'خطا در بارگذاری فایل');
         setUploadProgress({
@@ -1440,89 +1611,148 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         uploadAbortRef.current = null;
       }
     },
-    [insertBlocksAtAnchor]
+    [insertBlocksAtAnchor, registerPendingUrl, replacePendingAttachment, removePendingAttachment, revokePendingUrl]
   );
 
-  // Append uploaded files to an existing gallery block
-  const handleAddGalleryItems = useCallback(async (bid: string) => {
-    const files = await pickMediaFiles(true);
-    if (!files.length) return;
-    const controller = new AbortController();
-    uploadAbortRef.current = controller;
-    try {
-      const uploaded = await uploadMediaFiles(files, (p) => setUploadProgress(p), controller.signal);
-      setAttachments((prev) => [...prev, ...uploaded]);
-      setBlocks((prev) =>
-        prev.map((b) =>
-          b.id === bid
-            ? { ...b, gallery: { items: [...(b.gallery?.items || []), ...uploaded.map((u) => ({ attachmentId: u.id }))] } }
-            : b
-        )
-      );
-      setTimeout(() => setUploadProgress(null), 1800);
-    } catch (err: any) {
-      if (err?.name === 'AbortError') return;
-      setError(err.message || 'خطا در بارگذاری فایل');
-      setUploadProgress({
-        currentFileIndex: 1,
-        totalFiles: files.length,
-        currentFileName: files[0]?.name || '',
-        currentFilePercent: 0,
-        currentFileLoaded: 0,
-        currentFileSize: files[0]?.size || 0,
-        overallPercent: 0,
-        stage: 'error',
-      });
-      setTimeout(() => setUploadProgress(null), 3000);
-    } finally {
-      uploadAbortRef.current = null;
-    }
-  }, []);
+  // Append uploaded files to an existing gallery block with instant preview
+  const handleAddGalleryItems = useCallback(
+    async (bid: string) => {
+      const files = await pickMediaFiles(true);
+      if (!files.length) return;
 
-  // Replace the media at a given gallery index with a freshly uploaded file
-  const handleReplaceGalleryItem = useCallback(async (bid: string, index: number) => {
-    const files = await pickMediaFiles(false);
-    const file = files[0];
-    if (!file) return;
-    const controller = new AbortController();
-    uploadAbortRef.current = controller;
-    try {
-      const uploaded = (await uploadMediaFiles([file], (p) => setUploadProgress(p), controller.signal))[0];
-      setAttachments((prev) => [...prev, uploaded]);
-      const oldBlock = blocksRef.current.find((b) => b.id === bid);
-      const oldId = oldBlock?.gallery?.items?.[index]?.attachmentId;
-      if (oldId && oldId !== uploaded.id) pendingOrphanRef.current.push(oldId);
+      const pendingItems = files.map((f) => createPendingAttachment(f));
+      pendingItems.forEach((p) => registerPendingUrl(p.attachment.id, p.objectUrl));
+      const completedPendingIds = new Set<string>();
+
+      setAttachments((prev) => [...prev, ...pendingItems.map((p) => p.attachment)]);
       setBlocks((prev) =>
         prev.map((b) =>
           b.id === bid
             ? {
                 ...b,
                 gallery: {
-                  items: (b.gallery?.items || []).map((it, i) => (i === index ? { ...it, attachmentId: uploaded.id } : it)),
+                  items: [...(b.gallery?.items || []), ...pendingItems.map((p) => ({ attachmentId: p.attachment.id }))],
                 },
               }
             : b
         )
       );
-      setTimeout(() => setUploadProgress(null), 1800);
-    } catch (err: any) {
-      if (err?.name === 'AbortError') return;
-      setError(err.message || 'خطا در بارگذاری فایل');
-      setUploadProgress({
-        currentFileIndex: 1,
-        totalFiles: 1,
-        currentFileName: file.name,
-        currentFilePercent: 0,
-        currentFileLoaded: 0,
-        currentFileSize: file.size,
-        overallPercent: 0,
-        stage: 'error',
-      });
-      setTimeout(() => setUploadProgress(null), 3000);
-    } finally {
-      uploadAbortRef.current = null;
-    }
-  }, []);
+
+      const controller = new AbortController();
+      uploadAbortRef.current = controller;
+      try {
+        await uploadMediaFiles(
+          files,
+          (p) => setUploadProgress(p),
+          controller.signal,
+          (uploaded, idx) => {
+            const pendingId = pendingItems[idx]?.attachment.id;
+            if (pendingId) {
+              completedPendingIds.add(pendingId);
+              replacePendingAttachment(pendingId, uploaded);
+            }
+          }
+        );
+        setTimeout(() => setUploadProgress(null), 1800);
+      } catch (err: any) {
+        pendingItems.forEach((p) => {
+          if (!completedPendingIds.has(p.attachment.id)) {
+            removePendingAttachment(p.attachment.id);
+          }
+        });
+        if (err?.name === 'AbortError') return;
+        setError(err.message || 'خطا در بارگذاری فایل');
+        setUploadProgress({
+          currentFileIndex: 1,
+          totalFiles: files.length,
+          currentFileName: files[0]?.name || '',
+          currentFilePercent: 0,
+          currentFileLoaded: 0,
+          currentFileSize: files[0]?.size || 0,
+          overallPercent: 0,
+          stage: 'error',
+        });
+        setTimeout(() => setUploadProgress(null), 3000);
+      } finally {
+        uploadAbortRef.current = null;
+      }
+    },
+    [registerPendingUrl, replacePendingAttachment, removePendingAttachment]
+  );
+
+  // Replace the media at a given gallery index with a freshly uploaded file
+  const handleReplaceGalleryItem = useCallback(
+    async (bid: string, index: number) => {
+      const files = await pickMediaFiles(false);
+      const file = files[0];
+      if (!file) return;
+
+      const pending = createPendingAttachment(file);
+      registerPendingUrl(pending.attachment.id, pending.objectUrl);
+      const oldBlock = blocksRef.current.find((b) => b.id === bid);
+      const oldId = oldBlock?.gallery?.items?.[index]?.attachmentId;
+
+      setAttachments((prev) => [...prev, pending.attachment]);
+      setBlocks((prev) =>
+        prev.map((b) =>
+          b.id === bid
+            ? {
+                ...b,
+                gallery: {
+                  items: (b.gallery?.items || []).map((it, i) =>
+                    i === index ? { ...it, attachmentId: pending.attachment.id } : it
+                  ),
+                },
+              }
+            : b
+        )
+      );
+
+      const controller = new AbortController();
+      uploadAbortRef.current = controller;
+      try {
+        const uploaded = (await uploadMediaFiles([file], (p) => setUploadProgress(p), controller.signal))[0];
+        replacePendingAttachment(pending.attachment.id, uploaded);
+        if (oldId && oldId !== uploaded.id) pendingOrphanRef.current.push(oldId);
+        setTimeout(() => setUploadProgress(null), 1800);
+      } catch (err: any) {
+        revokePendingUrl(pending.attachment.id);
+        setAttachments((prev) => prev.filter((a) => a.id !== pending.attachment.id));
+        if (oldId) {
+          setBlocks((prev) =>
+            prev.map((b) =>
+              b.id === bid
+                ? {
+                    ...b,
+                    gallery: {
+                      items: (b.gallery?.items || []).map((it, i) =>
+                        i === index ? { ...it, attachmentId: oldId } : it
+                      ),
+                    },
+                  }
+                : b
+            )
+          );
+        }
+        if (err?.name === 'AbortError') return;
+        setError(err.message || 'خطا در بارگذاری فایل');
+        setUploadProgress({
+          currentFileIndex: 1,
+          totalFiles: 1,
+          currentFileName: file.name,
+          currentFilePercent: 0,
+          currentFileLoaded: 0,
+          currentFileSize: file.size,
+          overallPercent: 0,
+          stage: 'error',
+        });
+        setTimeout(() => setUploadProgress(null), 3000);
+      } finally {
+        uploadAbortRef.current = null;
+      }
+    },
+    [registerPendingUrl, replacePendingAttachment, revokePendingUrl]
+  );
 
   // Remove a gallery item at an index and orphan its attachment
   const handleRemoveGalleryItem = useCallback((bid: string, index: number) => {
@@ -1556,14 +1786,28 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     const ext = type.includes('mp4') ? 'mp4' : type.includes('ogg') ? 'ogg' : 'webm';
     const fileName = `voice-${Date.now()}.${ext}`;
 
+    const pending = createPendingAttachment(blob, fileName);
+    pending.attachment.duration = duration;
+    registerPendingUrl(pending.attachment.id, pending.objectUrl);
+
+    setAttachments((prev) => [...prev, pending.attachment]);
+    const created = createBlock('media', { attachmentId: pending.attachment.id });
+    const saved = pendingInsertRef.current;
+    pendingInsertRef.current = null;
+    insertBlocksAtAnchor([created], {
+      anchor: saved?.anchor ?? selectionAnchorRef.current,
+      fallbackBlockId: saved?.blockId ?? lastActiveBlockIdRef.current,
+      focusMode: 'after',
+    });
+
     setUploadProgress({
       currentFileIndex: 1,
       totalFiles: 1,
       currentFileName: fileName,
-      currentFilePercent: 20,
+      currentFilePercent: 10,
       currentFileLoaded: 0,
       currentFileSize: blob.size,
-      overallPercent: 20,
+      overallPercent: 10,
       stage: 'uploading',
     });
 
@@ -1585,17 +1829,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           });
         }
       );
-      setAttachments((prev) => [...prev, uploaded]);
-      const created = createBlock('media', { attachmentId: uploaded.id });
-      const saved = pendingInsertRef.current;
-      pendingInsertRef.current = null;
-      insertBlocksAtAnchor([created], {
-        anchor: saved?.anchor ?? selectionAnchorRef.current,
-        fallbackBlockId: saved?.blockId ?? lastActiveBlockIdRef.current,
-        focusMode: 'after',
-      });
+      replacePendingAttachment(pending.attachment.id, uploaded);
       setTimeout(() => setUploadProgress(null), 1800);
     } catch (err: any) {
+      removePendingAttachment(pending.attachment.id);
       setError(err.message || 'خطا در بارگذاری فایل صوتی');
       setUploadProgress({
         currentFileIndex: 1,
@@ -1686,13 +1923,15 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     ids.forEach((id) => {
       if (used.has(id)) return;
       const att = attachments.find((a) => a.id === id);
+      revokePendingUrl(id);
       setAttachments((prev) => prev.filter((a) => a.id !== id));
       if (att?.url.startsWith('/uploads/')) api.deleteUpload(att.url.replace('/uploads/', '')).catch(() => {});
     });
-  }, [blocks, attachments]);
+  }, [blocks, attachments, revokePendingUrl]);
 
   const removeMedia = (attId: string) => {
     const att = attachments.find((a) => a.id === attId);
+    revokePendingUrl(attId);
     setAttachments((prev) => prev.filter((a) => a.id !== attId));
     // Drop the media blocks that pointed at this file rather than leaving empty placeholders
     setBlocks((prev) => {
