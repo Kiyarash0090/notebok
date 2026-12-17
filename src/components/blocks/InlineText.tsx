@@ -366,11 +366,12 @@ export const InlineText: React.FC<InlineTextProps> = ({
     };
 
     const lines = text.split('\n');
+    type ListItemChunk = { lines: Array<{ content: string; lineIdx: number }> };
     type LineChunk =
       | { kind: 'line'; line: string; lineIdx: number }
       | { kind: 'dirLine'; dir: 'rtl' | 'ltr'; line: string; lineIdx: number }
-      | { kind: 'ul'; dir?: 'rtl' | 'ltr'; items: Array<{ content: string; lineIdx: number }> }
-      | { kind: 'ol'; dir?: 'rtl' | 'ltr'; items: Array<{ content: string; lineIdx: number }> };
+      | { kind: 'ul'; dir?: 'rtl' | 'ltr'; items: ListItemChunk[] }
+      | { kind: 'ol'; start: number; dir?: 'rtl' | 'ltr'; items: ListItemChunk[] };
 
     const chunks: LineChunk[] = [];
     lines.forEach((line, lineIdx) => {
@@ -383,17 +384,32 @@ export const InlineText: React.FC<InlineTextProps> = ({
         if (bMatch) {
           const last = chunks[chunks.length - 1];
           if (last && last.kind === 'ul' && last.dir === lineDir)
-            last.items.push({ content: bMatch[1], lineIdx });
-          else chunks.push({ kind: 'ul', dir: lineDir, items: [{ content: bMatch[1], lineIdx }] });
+            last.items.push({ lines: [{ content: bMatch[1], lineIdx }] });
+          else chunks.push({ kind: 'ul', dir: lineDir, items: [{ lines: [{ content: bMatch[1], lineIdx }] }] });
           return;
         }
         const oMatch = innerLine.match(ORDERED_LINE_RE);
         if (oMatch) {
+          const startNum = parseInt(oMatch[1], 10) || 1;
           const last = chunks[chunks.length - 1];
           if (last && last.kind === 'ol' && last.dir === lineDir)
-            last.items.push({ content: oMatch[2], lineIdx });
-          else chunks.push({ kind: 'ol', dir: lineDir, items: [{ content: oMatch[2], lineIdx }] });
+            last.items.push({ lines: [{ content: oMatch[2], lineIdx }] });
+          else
+            chunks.push({
+              kind: 'ol',
+              start: startNum,
+              dir: lineDir,
+              items: [{ lines: [{ content: oMatch[2], lineIdx }] }],
+            });
           return;
+        }
+        const contMatch = innerLine.match(/^ {2,}(.*)$/);
+        if (contMatch) {
+          const last = chunks[chunks.length - 1];
+          if (last && (last.kind === 'ul' || last.kind === 'ol') && last.dir === lineDir && last.items.length > 0) {
+            last.items[last.items.length - 1].lines.push({ content: contMatch[1], lineIdx });
+            return;
+          }
         }
       }
       if (lineDir) {
@@ -416,10 +432,20 @@ export const InlineText: React.FC<InlineTextProps> = ({
           (chunk.kind === 'ul' ? RICH_MARK_CLASSES.bulletList : RICH_MARK_CLASSES.orderedList) + alignCls;
         const listDir = chunk.dir || 'auto';
         result.push(
-          <ListTag key={`list-${cIdx}`} dir={listDir} className={listCls}>
+          <ListTag
+            key={`list-${cIdx}`}
+            dir={listDir}
+            start={chunk.kind === 'ol' && chunk.start > 1 ? chunk.start : undefined}
+            className={listCls}
+          >
             {chunk.items.map((item) => (
-              <li key={`li-${item.lineIdx}`} dir={listDir} className={RICH_MARK_CLASSES.listItem}>
-                {item.content ? renderLineContent(item.content, item.lineIdx) : null}
+              <li key={`li-${item.lines[0].lineIdx}`} dir={listDir} className={RICH_MARK_CLASSES.listItem}>
+                {item.lines.map((sub, sIdx) => (
+                  <React.Fragment key={`sub-${sub.lineIdx}`}>
+                    {sIdx > 0 && <br />}
+                    {sub.content ? renderLineContent(sub.content, sub.lineIdx) : null}
+                  </React.Fragment>
+                ))}
               </li>
             ))}
           </ListTag>

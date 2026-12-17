@@ -612,6 +612,67 @@ function mergeAdjacentSameLists(listEl: HTMLElement): HTMLElement {
   return listEl;
 }
 
+function isEmptyBlockLine(node: Node): boolean {
+  if (node.nodeType !== Node.ELEMENT_NODE) return false;
+  const el = node as HTMLElement;
+  const tag = el.tagName.toUpperCase();
+  if (tag !== 'DIV' && tag !== 'P') return false;
+  return (el.textContent || '').replace(/\u200B/g, '') === '' && !el.querySelector('[data-latex]');
+}
+
+function findContinuationOrderedList(listEl: HTMLElement): HTMLElement | null {
+  const between: Node[] = [];
+  let cur: Node | null = listEl.previousSibling;
+  let prevOl: HTMLElement | null = null;
+
+  while (cur) {
+    if (cur.nodeType === Node.TEXT_NODE && (cur.textContent || '').replace(/\u200B/g, '') === '') {
+      cur = cur.previousSibling;
+      continue;
+    }
+    if (isSentinelBr(cur)) {
+      cur = cur.previousSibling;
+      continue;
+    }
+    if (isListNode(cur)) {
+      if (cur.tagName.toUpperCase() === 'OL') {
+        prevOl = cur as HTMLElement;
+      }
+      break;
+    }
+    if (isEmptyBlockLine(cur)) {
+      return null;
+    }
+    between.unshift(cur);
+    cur = cur.previousSibling;
+  }
+
+  if (!prevOl) return null;
+
+  for (let i = 0; i < between.length; i++) {
+    const node = between[i];
+    if (isBrNode(node)) {
+      const before = i > 0 ? between[i - 1] : null;
+      const after = i < between.length - 1 ? between[i + 1] : null;
+      const beforeIsInline = Boolean(before && !isBrNode(before) && !isDirDiv(before));
+      const afterIsInline = Boolean(after && !isBrNode(after) && !isDirDiv(after));
+      if (!beforeIsInline || !afterIsInline) {
+        return null;
+      }
+    }
+  }
+
+  return prevOl;
+}
+
+function getOrderedListNextStart(ol: HTMLElement): number {
+  const start = parseInt(ol.getAttribute('start') || '1', 10) || 1;
+  const count = Array.from(ol.children).filter(
+    (c) => c.tagName.toUpperCase() === 'LI'
+  ).length;
+  return start + count;
+}
+
 function applyListToRichEditor(root: HTMLElement, listType: 'bullet' | 'ordered'): void {
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0) return;
@@ -695,11 +756,18 @@ function applyListToRichEditor(root: HTMLElement, listType: 'bullet' | 'ordered'
       const beforeLis = allChildren.slice(0, firstIdx);
       const middleLis = allChildren.slice(firstIdx, lastIdx + 1);
       const afterLis = allChildren.slice(lastIdx + 1);
+      const origStart = parseInt(listEl.getAttribute('start') || '1', 10) || 1;
+      const rawDir = listEl.getAttribute('data-dir');
+      const validDir = rawDir === 'rtl' || rawDir === 'ltr' ? rawDir : null;
 
       const frag = document.createDocumentFragment();
 
       if (beforeLis.length > 0) {
         const prevList = createListContainer(listType);
+        if (validDir) setListDirection(prevList, validDir);
+        if (listType === 'ordered' && origStart > 1) {
+          prevList.setAttribute('start', String(origStart));
+        }
         beforeLis.forEach((li) => prevList.appendChild(li));
         frag.appendChild(prevList);
       } else if (
@@ -733,6 +801,13 @@ function applyListToRichEditor(root: HTMLElement, listType: 'bullet' | 'ordered'
 
       if (afterLis.length > 0) {
         const nextList = createListContainer(listType);
+        if (validDir) setListDirection(nextList, validDir);
+        if (listType === 'ordered') {
+          const nextStart = origStart + lastIdx + 1;
+          if (nextStart > 1) {
+            nextList.setAttribute('start', String(nextStart));
+          }
+        }
         afterLis.forEach((li) => nextList.appendChild(li));
         frag.appendChild(nextList);
       } else if (
@@ -776,20 +851,38 @@ function applyListToRichEditor(root: HTMLElement, listType: 'bullet' | 'ordered'
   // First, if start or end is inside an <li> in a list with extra unselected <li>s before/after, split that list cleanly
   if (startLi && isListNode(startLi.parentElement)) {
     const parentList = startLi.parentElement;
+    const isParentOl = parentList.tagName.toUpperCase() === 'OL';
+    const origStart = parseInt(parentList.getAttribute('start') || '1', 10) || 1;
+    const rawDir = parentList.getAttribute('data-dir');
+    const validDir = rawDir === 'rtl' || rawDir === 'ltr' ? rawDir : null;
     const lis = Array.from(parentList.children).filter((c): c is HTMLElement => c.tagName.toUpperCase() === 'LI');
     const idx = lis.indexOf(startLi);
     if (idx > 0) {
-      const beforeList = createListContainer(parentList.tagName.toUpperCase() === 'OL' ? 'ordered' : 'bullet');
+      const beforeList = createListContainer(isParentOl ? 'ordered' : 'bullet');
+      if (validDir) setListDirection(beforeList, validDir);
+      if (isParentOl && origStart > 1) beforeList.setAttribute('start', String(origStart));
       lis.slice(0, idx).forEach((li) => beforeList.appendChild(li));
+      if (isParentOl) {
+        parentList.setAttribute('start', String(origStart + idx));
+      }
       parentList.parentNode?.insertBefore(beforeList, parentList);
     }
   }
   if (endLi && isListNode(endLi.parentElement)) {
     const parentList = endLi.parentElement;
+    const isParentOl = parentList.tagName.toUpperCase() === 'OL';
+    const curStart = parseInt(parentList.getAttribute('start') || '1', 10) || 1;
+    const rawDir = parentList.getAttribute('data-dir');
+    const validDir = rawDir === 'rtl' || rawDir === 'ltr' ? rawDir : null;
     const lis = Array.from(parentList.children).filter((c): c is HTMLElement => c.tagName.toUpperCase() === 'LI');
     const idx = lis.indexOf(endLi);
     if (idx !== -1 && idx < lis.length - 1) {
-      const afterList = createListContainer(parentList.tagName.toUpperCase() === 'OL' ? 'ordered' : 'bullet');
+      const afterList = createListContainer(isParentOl ? 'ordered' : 'bullet');
+      if (validDir) setListDirection(afterList, validDir);
+      if (isParentOl) {
+        const afterStart = curStart + idx + 1;
+        if (afterStart > 1) afterList.setAttribute('start', String(afterStart));
+      }
       lis.slice(idx + 1).forEach((li) => afterList.appendChild(li));
       parentList.parentNode?.insertBefore(afterList, parentList.nextSibling);
     }
@@ -947,7 +1040,17 @@ function applyListToRichEditor(root: HTMLElement, listType: 'bullet' | 'ordered'
     nextSib.parentNode?.removeChild(nextSib);
   }
 
-  mergeAdjacentSameLists(listEl);
+  const finalList = mergeAdjacentSameLists(listEl);
+
+  if (listType === 'ordered' && finalList === listEl) {
+    const prevOl = findContinuationOrderedList(finalList);
+    if (prevOl) {
+      const nextStart = getOrderedListNextStart(prevOl);
+      if (nextStart > 1) {
+        finalList.setAttribute('start', String(nextStart));
+      }
+    }
+  }
 
   const firstLi = createdLis[0];
   const lastLi = createdLis[createdLis.length - 1];
@@ -1044,6 +1147,8 @@ function applyDirectionToRichEditor(root: HTMLElement, targetDir: 'rtl' | 'ltr')
   // Split partial lists if selection starts/ends mid-list so unselected items keep their direction
   if (startLi && isListNode(startLi.parentElement)) {
     const parentList = startLi.parentElement;
+    const isParentOl = parentList.tagName.toUpperCase() === 'OL';
+    const origStart = parseInt(parentList.getAttribute('start') || '1', 10) || 1;
     const prevDir = parentList.getAttribute('data-dir');
     const validPrevDir = prevDir === 'rtl' || prevDir === 'ltr' ? prevDir : null;
     const lis = Array.from(parentList.children).filter(
@@ -1051,16 +1156,18 @@ function applyDirectionToRichEditor(root: HTMLElement, targetDir: 'rtl' | 'ltr')
     );
     const idx = lis.indexOf(startLi);
     if (idx > 0) {
-      const beforeList = createListContainer(
-        parentList.tagName.toUpperCase() === 'OL' ? 'ordered' : 'bullet'
-      );
+      const beforeList = createListContainer(isParentOl ? 'ordered' : 'bullet');
       if (validPrevDir) setListDirection(beforeList, validPrevDir);
+      if (isParentOl && origStart > 1) beforeList.setAttribute('start', String(origStart));
       lis.slice(0, idx).forEach((li) => beforeList.appendChild(li));
+      if (isParentOl) parentList.setAttribute('start', String(origStart + idx));
       parentList.parentNode?.insertBefore(beforeList, parentList);
     }
   }
   if (endLi && isListNode(endLi.parentElement)) {
     const parentList = endLi.parentElement;
+    const isParentOl = parentList.tagName.toUpperCase() === 'OL';
+    const curStart = parseInt(parentList.getAttribute('start') || '1', 10) || 1;
     const prevDir = parentList.getAttribute('data-dir');
     const validPrevDir = prevDir === 'rtl' || prevDir === 'ltr' ? prevDir : null;
     const lis = Array.from(parentList.children).filter(
@@ -1068,10 +1175,12 @@ function applyDirectionToRichEditor(root: HTMLElement, targetDir: 'rtl' | 'ltr')
     );
     const idx = lis.indexOf(endLi);
     if (idx !== -1 && idx < lis.length - 1) {
-      const afterList = createListContainer(
-        parentList.tagName.toUpperCase() === 'OL' ? 'ordered' : 'bullet'
-      );
+      const afterList = createListContainer(isParentOl ? 'ordered' : 'bullet');
       if (validPrevDir) setListDirection(afterList, validPrevDir);
+      if (isParentOl) {
+        const afterStart = curStart + idx + 1;
+        if (afterStart > 1) afterList.setAttribute('start', String(afterStart));
+      }
       lis.slice(idx + 1).forEach((li) => afterList.appendChild(li));
       parentList.parentNode?.insertBefore(afterList, parentList.nextSibling);
     }

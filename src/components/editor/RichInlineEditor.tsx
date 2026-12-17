@@ -169,6 +169,9 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
 
     const listTag = parentList.tagName.toLowerCase() === 'ol' ? 'ol' : 'ul';
     const listClass = parentList.className;
+    const origStart = parseInt(parentList.getAttribute('start') || '1', 10) || 1;
+    const parentDir = parentList.getAttribute('data-dir');
+    const validDir = parentDir === 'rtl' || parentDir === 'ltr' ? parentDir : null;
     const allLis = Array.from(parentList.children).filter(
       (c): c is HTMLElement => c.tagName.toUpperCase() === 'LI'
     );
@@ -182,7 +185,11 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
 
     if (beforeLis.length > 0) {
       const prevList = document.createElement(listTag);
-      prevList.dir = 'auto';
+      prevList.dir = validDir || 'auto';
+      if (validDir) prevList.setAttribute('data-dir', validDir);
+      if (listTag === 'ol' && origStart > 1) {
+        prevList.setAttribute('start', String(origStart));
+      }
       prevList.className = listClass;
       beforeLis.forEach((item) => prevList.appendChild(item));
       frag.appendChild(prevList);
@@ -225,7 +232,14 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
     if (afterLis.length > 0) {
       frag.appendChild(document.createElement('br'));
       const nextList = document.createElement(listTag);
-      nextList.dir = 'auto';
+      nextList.dir = validDir || 'auto';
+      if (validDir) nextList.setAttribute('data-dir', validDir);
+      if (listTag === 'ol') {
+        const nextStart = origStart + idx + 1;
+        if (nextStart > 1) {
+          nextList.setAttribute('start', String(nextStart));
+        }
+      }
       nextList.className = listClass;
       afterLis.forEach((item) => nextList.appendChild(item));
       frag.appendChild(nextList);
@@ -297,7 +311,8 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
           const beforeText = beforeRange.toString().replace(/\u200B/g, '');
           const beforeFrag = beforeRange.cloneContents();
           const hasLatexBefore = Boolean(beforeFrag.querySelector('[data-latex]'));
-          if (beforeText === '' && !hasLatexBefore) {
+          const hasBrBefore = Boolean(beforeFrag.querySelector('br'));
+          if (beforeText === '' && !hasLatexBefore && !hasBrBefore) {
             e.preventDefault();
             unwrapListItemToPlainLine(li, el, sel);
             return;
@@ -367,6 +382,40 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
 
       const activeLi = findClosestLi(range.startContainer, el);
       if (activeLi) {
+        if (e.shiftKey) {
+          const tailRange = document.createRange();
+          tailRange.setStart(range.endContainer, range.endOffset);
+          tailRange.setEnd(activeLi, activeLi.childNodes.length);
+          const tailText = tailRange.toString().replace(/\u200B/g, '');
+          const tailFrag = tailRange.cloneContents();
+          const hasNonSentinelAfter =
+            tailText.length > 0 ||
+            Array.from(tailFrag.querySelectorAll('*')).some(
+              (node) =>
+                !(node.tagName === 'BR' && node.getAttribute('data-sentinel') === 'true')
+            );
+
+          const br = document.createElement('br');
+          range.insertNode(br);
+
+          activeLi.querySelectorAll('br[data-sentinel="true"]').forEach((s) => s.remove());
+
+          if (!hasNonSentinelAfter) {
+            const sentinel = document.createElement('br');
+            sentinel.setAttribute('data-sentinel', 'true');
+            br.parentNode?.insertBefore(sentinel, br.nextSibling);
+          }
+
+          const nextRange = document.createRange();
+          nextRange.setStartAfter(br);
+          nextRange.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(nextRange);
+
+          emitChange(el);
+          return;
+        }
+
         const liIsEmpty =
           (activeLi.textContent || '').replace(/\u200B/g, '').trim() === '' &&
           !activeLi.querySelector('[data-latex]');
