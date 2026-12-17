@@ -1,12 +1,15 @@
 import React, { useState } from 'react';
-import { CheckSquare, ListChecks, Square, X } from 'lucide-react';
+import { CheckSquare, ListChecks, Square } from 'lucide-react';
 import { NoteAttachment, NoteBlock } from '../../types';
-import { CALLOUT_STYLES } from '../../lib/blocks';
+import { CALLOUT_STYLES, flattenBranchTexts, groupBlocksForRender, isImageMediaBlock, resolveMediaAttachment } from '../../lib/blocks';
 import { TABLE_COLOR_MAP } from '../../constants';
 import { MathRenderer } from '../MathRenderer';
 import { InlineText } from './InlineText';
 import { MediaFrame } from './MediaFrame';
 import { MediaGalleryRenderer } from './MediaGalleryRenderer';
+import { BranchDiagram } from './BranchDiagram';
+import { ImageLightbox } from './ImageLightbox';
+import { useBackButton } from '../../lib/useBackButton';
 
 export function blockMatchesQuery(block: NoteBlock, query: string): boolean {
   if (!query || !query.trim()) return false;
@@ -15,6 +18,7 @@ export function blockMatchesQuery(block: NoteBlock, query: string): boolean {
   if (block.caption && block.caption.toLowerCase().includes(q)) return true;
   if (block.items && block.items.some((item) => item.text && item.text.toLowerCase().includes(q))) return true;
   if (block.table?.cells && block.table.cells.some((cell) => cell.text && cell.text.toLowerCase().includes(q))) return true;
+  if (block.branch?.root && flattenBranchTexts(block.branch.root).some((t) => t.toLowerCase().includes(q))) return true;
   return false;
 }
 
@@ -101,14 +105,12 @@ export const BlockRenderer: React.FC<BlockRendererProps> = ({
   activeMatchBlockId,
 }) => {
   const [zoomed, setZoomed] = useState<string | null>(null);
+  useBackButton(!!zoomed, () => setZoomed(null), 'block-renderer-zoom');
   const attachmentMap = new Map(attachments.map((a) => [a.id, a]));
+  const grouped = React.useMemo(() => groupBlocksForRender(blocks, attachments), [blocks, attachments]);
 
-  const renderBlock = (block: NoteBlock) => {
-    const isMatched = Boolean(searchQuery && blockMatchesQuery(block, searchQuery));
-    const isActiveMatch = Boolean(searchQuery && activeMatchBlockId === block.id);
-
-    const renderInnerContent = () => {
-      switch (block.type) {
+  const renderInnerContent = (block: NoteBlock) => {
+    switch (block.type) {
         case 'heading': {
           const level = block.level || 2;
           return (
@@ -272,21 +274,7 @@ export const BlockRenderer: React.FC<BlockRendererProps> = ({
           );
 
         case 'media': {
-          let attachment = block.attachmentId ? attachmentMap.get(block.attachmentId) : undefined;
-          if (!attachment && block.text) {
-            const isAudio = block.text.startsWith('data:audio') || /\.(mp3|wav|ogg|m4a|webm|aac)(\?.*)?$/i.test(block.text);
-            const isVideo = block.text.startsWith('data:video') || /\.(mp4|webm|mov|mkv)(\?.*)?$/i.test(block.text);
-            const isImage = block.text.startsWith('data:image') || /\.(png|jpe?g|gif|webp|svg)(\?.*)?$/i.test(block.text);
-            attachment = {
-              id: block.attachmentId || block.id,
-              name: block.caption || (isAudio ? 'ویس ضبط‌شده' : isVideo ? 'ویدیو' : isImage ? 'تصویر' : 'رسانه'),
-              type: isAudio ? 'audio' : isVideo ? 'video' : isImage ? 'image' : 'document',
-              mimeType: isAudio ? 'audio/webm' : '',
-              size: 0,
-              url: block.text,
-              createdAt: new Date().toISOString(),
-            };
-          }
+          const attachment = resolveMediaAttachment(block, attachmentMap);
           if (!attachment) return null;
           return (
             <div className="block-wrapper">
@@ -357,13 +345,13 @@ export const BlockRenderer: React.FC<BlockRendererProps> = ({
                       />
                     )}
                     <span
-                      className={
+                      className={`flex-1 min-w-0 ${
                         item.done
                           ? 'line-through text-[#64748B]'
                           : isPrint
                           ? 'text-[#1A1C16] font-medium'
                           : 'text-[#1A1C16] dark:text-[#E2E3DC] group-hover/chk:text-[#4A6D22] dark:group-hover/chk:text-[#D0E8B2]'
-                      }
+                      }`}
                       style={isPrint ? { color: item.done ? '#64748B' : '#1A1C16' } : undefined}
                     >
                       <InlineText text={item.text || '—'} isPrint={isPrint} highlightQuery={searchQuery} />
@@ -420,6 +408,15 @@ export const BlockRenderer: React.FC<BlockRendererProps> = ({
           );
         }
 
+        case 'branch': {
+          if (!block.branch?.root) return null;
+          return (
+            <div className="block-wrapper my-1">
+              <BranchDiagram data={block.branch} editable={false} isPrint={isPrint} searchQuery={searchQuery} />
+            </div>
+          );
+        }
+
         default:
           return (
             <div className="block-wrapper">
@@ -432,8 +429,12 @@ export const BlockRenderer: React.FC<BlockRendererProps> = ({
               </div>
             </div>
           );
-      }
-    };
+    }
+  };
+
+  const renderBlock = (block: NoteBlock) => {
+    const isMatched = Boolean(searchQuery && blockMatchesQuery(block, searchQuery));
+    const isActiveMatch = Boolean(searchQuery && activeMatchBlockId === block.id);
 
     return (
       <div
@@ -447,7 +448,82 @@ export const BlockRenderer: React.FC<BlockRendererProps> = ({
             : ''
         }`}
       >
-        {renderInnerContent()}
+        {renderInnerContent(block)}
+      </div>
+    );
+  };
+
+  const renderMediaRow = (rowBlocks: NoteBlock[]) => {
+    const isSingleImage = rowBlocks.length === 1 && isImageMediaBlock(rowBlocks[0], attachmentMap);
+    const singleAlign = isSingleImage
+      ? rowBlocks[0].align === 'start'
+        ? 'justify-start'
+        : rowBlocks[0].align === 'end'
+        ? 'justify-end'
+        : 'justify-center'
+      : 'justify-center';
+
+    return (
+      <div
+        key={`row-${rowBlocks[0].id}`}
+        className={`flex flex-wrap items-start ${singleAlign} -mx-1.5 gap-y-2`}
+      >
+        {rowBlocks.map((block) => {
+          const isMatched = Boolean(searchQuery && blockMatchesQuery(block, searchQuery));
+          const isActiveMatch = Boolean(searchQuery && activeMatchBlockId === block.id);
+
+          if (isImageMediaBlock(block, attachmentMap)) {
+            const attachment = resolveMediaAttachment(block, attachmentMap);
+            if (!attachment) return null;
+            const pct = Math.min(100, Math.max(15, block.width || 100));
+            return (
+              <div
+                key={block.id}
+                id={`preview-block-${block.id}`}
+                style={{
+                  width: `${pct}%`,
+                  pageBreakInside: 'avoid',
+                  breakInside: 'avoid',
+                }}
+                className={`px-1.5 box-border transition-all duration-200 ${
+                  isActiveMatch
+                    ? 'ring-2 ring-[#4A6D22] bg-[#EDF5E0] dark:bg-[#232F1A] rounded-2xl p-1.5 shadow-md'
+                    : isMatched
+                    ? 'bg-[#F5F8F0]/70 dark:bg-[#1E2618]/50 rounded-2xl p-1'
+                    : ''
+                }`}
+              >
+                <MediaFrame
+                  attachment={attachment}
+                  caption={block.caption}
+                  onZoom={setZoomed}
+                  compact={compact}
+                  fillContainer
+                />
+              </div>
+            );
+          }
+
+          return (
+            <div
+              key={block.id}
+              id={`preview-block-${block.id}`}
+              style={{
+                pageBreakInside: 'avoid',
+                breakInside: 'avoid',
+              }}
+              className={`flex-1 min-w-[110px] sm:min-w-[150px] px-1.5 box-border transition-all duration-200 rounded-2xl ${
+                isActiveMatch
+                  ? 'ring-2 ring-[#4A6D22] bg-[#EDF5E0] dark:bg-[#232F1A] p-2 sm:p-3 shadow-md'
+                  : isMatched
+                  ? 'bg-[#F5F8F0]/70 dark:bg-[#1E2618]/50 p-1.5'
+                  : ''
+              }`}
+            >
+              {renderInnerContent(block)}
+            </div>
+          );
+        })}
       </div>
     );
   };
@@ -458,33 +534,12 @@ export const BlockRenderer: React.FC<BlockRendererProps> = ({
         className="space-y-2.5"
         style={clampHeight ? { maxHeight: clampHeight, overflow: 'hidden', maskImage: 'linear-gradient(to bottom, black 70%, transparent)' } : undefined}
       >
-        {blocks.map(renderBlock)}
+        {grouped.map((entry) =>
+          entry.kind === 'mediaRow' ? renderMediaRow(entry.blocks) : renderBlock(entry.block)
+        )}
       </div>
 
-      {zoomed && (
-        <div
-          className="fixed inset-0 z-[70] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={(e) => {
-            e.stopPropagation();
-            setZoomed(null);
-          }}
-        >
-          <button
-            type="button"
-            onClick={() => setZoomed(null)}
-            className="absolute top-4 left-4 p-2.5 rounded-2xl bg-white/15 text-white hover:bg-white/30"
-            title="بستن"
-          >
-            <X className="w-5 h-5" />
-          </button>
-          <img
-            src={zoomed}
-            alt="نمایش کامل تصویر"
-            className="max-w-full max-h-[88vh] object-contain rounded-2xl shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          />
-        </div>
-      )}
+      <ImageLightbox src={zoomed} onClose={() => setZoomed(null)} />
     </>
   );
 };

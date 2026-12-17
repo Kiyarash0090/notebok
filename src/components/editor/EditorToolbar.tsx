@@ -25,9 +25,12 @@ import {
   Redo2,
   Check,
   ScanText,
+  Keyboard,
+  GitFork,
 } from 'lucide-react';
 import { NoteBlock } from '../../types';
 import { HIGHLIGHT_COLOR_LIST, HIGHLIGHT_COLORS, HighlightColorId } from '../../lib/richText';
+import { DirectionLtrIcon, DirectionRtlIcon } from './DirectionIcons';
 
 interface EditorToolbarProps {
   onCommand: (command: string) => void;
@@ -36,6 +39,8 @@ interface EditorToolbarProps {
   onRecord: () => void;
   onImportText: () => void;
   onImageToText?: () => void;
+  symbolKeyboardOpen?: boolean;
+  onToggleSymbolKeyboard?: () => void;
   activeMarks?: Set<string>;
   highlightColor?: HighlightColorId;
   onSelectHighlightColor?: (color: HighlightColorId) => void;
@@ -57,6 +62,8 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   onRecord,
   onImportText,
   onImageToText,
+  symbolKeyboardOpen = false,
+  onToggleSymbolKeyboard,
   activeMarks,
   highlightColor = 'yellow',
   onSelectHighlightColor,
@@ -134,6 +141,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
     { title: 'فرمول ریاضی', icon: <Sigma className="w-4 h-4" />, run: () => onInsertBlock('math') },
     { title: 'کد', icon: <Code className="w-4 h-4" />, run: () => onInsertBlock('code') },
     { title: 'جدول', icon: <Table className="w-4 h-4" />, run: () => onInsertBlock('table') },
+    { title: 'نمودار شاخه‌ای و آکولاد', icon: <GitFork className="w-4 h-4" />, run: () => onInsertBlock('branch') },
     { title: 'افزودن رسانه', icon: <ImagePlus className="w-4 h-4" />, run: onAddMedia },
     ...(onImageToText
       ? [{ title: 'تبدیل تصویر به متن (هوش مصنوعی)', icon: <ScanText className="w-4 h-4" />, run: onImageToText }]
@@ -267,7 +275,57 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
           >
             <ListOrdered className="w-4 h-4" />
           </button>
+
+          <div className="w-px h-4 mx-0.5 bg-[#D4D8C8] dark:bg-[#43493E]" />
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => onCommand('dir:rtl')}
+            className={`${btnClass} ${
+              activeMarks?.has('dir:rtl')
+                ? 'bg-[#D0E8B2] dark:bg-[#324B10] text-[#1A3700] dark:text-[#D0E8B2] shadow-2xs'
+                : ''
+            }`}
+            title="راست‌چین / جهت راست‌به‌چپ (RTL)"
+          >
+            <DirectionRtlIcon className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => onCommand('dir:ltr')}
+            className={`${btnClass} ${
+              activeMarks?.has('dir:ltr')
+                ? 'bg-[#D0E8B2] dark:bg-[#324B10] text-[#1A3700] dark:text-[#D0E8B2] shadow-2xs'
+                : ''
+            }`}
+            title="چپ‌چین / جهت چپ‌به‌راست (LTR)"
+          >
+            <DirectionLtrIcon className="w-4 h-4" />
+          </button>
         </div>
+
+        {onToggleSymbolKeyboard && (
+          <div className={groupClass}>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onToggleSymbolKeyboard}
+              aria-pressed={symbolKeyboardOpen}
+              className={`h-8 px-2 rounded-xl flex items-center justify-center gap-1 text-[11px] font-bold transition-all active:scale-90 cursor-pointer ${
+                symbolKeyboardOpen
+                  ? 'bg-[#4A6D22] text-white dark:bg-[#D0E8B2] dark:text-[#1A3700] shadow-2xs'
+                  : 'text-[#3F4A35] dark:text-[#BCC2B2] hover:bg-[#D0E8B2] dark:hover:bg-[#324B10] hover:text-[#1A3700] dark:hover:text-[#D0E8B2]'
+              }`}
+              title="کیبورد نمادهای جزوه‌نویسی (فلش، ریاضی، بولت، یونانی...)"
+            >
+              <Keyboard className="w-4 h-4" />
+              <span className="hidden sm:inline">نمادها</span>
+            </button>
+          </div>
+        )}
 
         {highlightMenuPos && (
           <>

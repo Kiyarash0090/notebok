@@ -34,7 +34,8 @@ export type BlockType =
   | 'media'
   | 'checklist'
   | 'table'
-  | 'mediaGallery';
+  | 'mediaGallery'
+  | 'branch';
 
 export type CalloutTone = 'info' | 'success' | 'warning' | 'danger' | 'tip';
 
@@ -59,6 +60,21 @@ export interface MediaGalleryData {
   items: MediaGalleryItem[];
 }
 
+export type BranchConnectorStyle = 'lines' | 'brace';
+
+export interface BranchNode {
+  id: string;
+  text: string;
+  style?: BranchConnectorStyle;
+  hasLine?: boolean;
+  children?: BranchNode[];
+}
+
+export interface BranchData {
+  dir?: 'rtl' | 'ltr';
+  root: BranchNode;
+}
+
 export interface NoteBlock {
   id: string;
   type: BlockType;
@@ -68,10 +84,14 @@ export interface NoteBlock {
   language?: string;
   attachmentId?: string;
   width?: number; // media width as a percentage of the column
+  align?: 'center' | 'start' | 'end'; // horizontal alignment for standalone media
+  newRow?: boolean; // force starting a new horizontal row before this media block
+  inRow?: boolean; // place this block inline inside an adjacent mediaRow beside images
   caption?: string;
   items?: ChecklistItem[];
   table?: TableData;
   gallery?: MediaGalleryData;
+  branch?: BranchData;
 }
 
 export interface Note {

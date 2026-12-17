@@ -297,7 +297,7 @@ function writeDB(db: DBStructure, options: { skipTelegramSync?: boolean } = {}):
 
 const IMPORTANCE_LEVELS = ['normal', 'high', 'critical'];
 const ATTACHMENT_TYPES = ['image', 'video', 'audio', 'document'];
-const BLOCK_TYPES = ['paragraph', 'heading', 'quote', 'callout', 'code', 'math', 'divider', 'media', 'checklist', 'table', 'mediaGallery', 'shape'];
+const BLOCK_TYPES = ['paragraph', 'heading', 'quote', 'callout', 'code', 'math', 'divider', 'media', 'checklist', 'table', 'mediaGallery', 'branch', 'shape'];
 const CALLOUT_TONES = ['info', 'success', 'warning', 'danger', 'tip'];
 
 function str(value: any, fallback = ''): string {
@@ -355,6 +355,26 @@ function normalizeShapes(raw: any): any[] {
   return raw.slice(0, 100).map((s, i) => normalizeShape(s, i)).filter(Boolean);
 }
 
+function normalizeBranchNode(raw: any, index: number, depth = 0): any {
+  const id = str(raw?.id) || `br_${Date.now()}_${depth}_${index}`;
+  const node: any = {
+    id,
+    text: clampText(raw?.text, 2000),
+  };
+  if (raw?.style === 'lines' || raw?.style === 'brace') {
+    node.style = raw.style;
+  }
+  if (raw?.hasLine) {
+    node.hasLine = true;
+  }
+  if (depth < 5 && Array.isArray(raw?.children) && raw.children.length > 0) {
+    node.children = raw.children
+      .slice(0, 30)
+      .map((child: any, i: number) => normalizeBranchNode(child, i, depth + 1));
+  }
+  return node;
+}
+
 function normalizeChecklistItems(raw: any): any[] {
   if (!Array.isArray(raw)) return [];
   return raw.slice(0, 300).map((item, i) => ({
@@ -385,8 +405,13 @@ function normalizeBlock(raw: any, index: number): any {
   if (type === 'media') {
     block.attachmentId = str(raw?.attachmentId);
     const width = Number(raw?.width);
-    if (Number.isFinite(width) && width >= 20 && width <= 100) block.width = Math.round(width);
+    if (Number.isFinite(width) && width >= 15 && width <= 100) block.width = Math.round(width);
+    if (['center', 'start', 'end'].includes(raw?.align)) block.align = raw.align;
+    if (raw?.newRow) block.newRow = true;
     block.caption = clampText(raw?.caption, 500);
+  }
+  if (raw?.inRow) {
+    block.inRow = true;
   }
   if (type === 'checklist') {
     block.items = normalizeChecklistItems(raw?.items);
@@ -409,6 +434,13 @@ function normalizeBlock(raw: any, index: number): any {
         caption: clampText(it?.caption, 500),
       })),
     };
+  }
+  if (type === 'branch') {
+    const dir = raw?.branch?.dir === 'ltr' ? 'ltr' : 'rtl';
+    const root = raw?.branch?.root
+      ? normalizeBranchNode(raw.branch.root, 0, 0)
+      : { id: `br_${Date.now()}_root`, text: '', style: 'lines', children: [] };
+    block.branch = { dir, root };
   }
 
   // Preserve shapes on blocks

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChevronLeft, ChevronRight, ImagePlus, RefreshCw, ScanText, Trash2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ImagePlus, LayoutGrid, Maximize2, RefreshCw, ScanText, Trash2 } from 'lucide-react';
 import { MediaGalleryItem, NoteAttachment } from '../../types';
 import { MediaFrame } from '../blocks/MediaFrame';
 import { GalleryFrame } from '../blocks/GalleryFrame';
@@ -14,6 +14,7 @@ interface MediaGalleryEditorProps {
   onRemoveItem: (index: number) => void;
   onZoom: (url: string) => void;
   onExtractImageText?: (url: string, name?: string) => void;
+  onSplitToImages?: () => void;
   active: boolean;
 }
 
@@ -26,6 +27,7 @@ export const MediaGalleryEditor: React.FC<MediaGalleryEditorProps> = ({
   onRemoveItem,
   onZoom,
   onExtractImageText,
+  onSplitToImages,
   active,
 }) => {
   const [index, setIndex] = useState(0);
@@ -57,7 +59,30 @@ export const MediaGalleryEditor: React.FC<MediaGalleryEditorProps> = ({
           </div>
         );
       }
-      return <img src={mediaUrl} alt="" className="max-w-full max-h-full object-contain mx-auto block select-none" />;
+      return (
+        <div className="relative w-full h-full flex items-center justify-center">
+          <img
+            src={mediaUrl}
+            alt=""
+            onClick={(e) => {
+              e.stopPropagation();
+              onZoom(mediaUrl);
+            }}
+            className="max-w-full max-h-full object-contain mx-auto block select-none cursor-zoom-in"
+          />
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onZoom(mediaUrl);
+            }}
+            className="absolute top-2 left-2 z-10 p-1.5 rounded-xl bg-black/55 hover:bg-black/75 text-white shadow-md backdrop-blur-xs transition-colors cursor-pointer"
+            title="نمایش در اندازه کامل"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      );
     }
     if (att.type === 'video')
       return <video src={mediaUrl} controls preload="metadata" className="max-w-full max-h-full object-contain mx-auto block" />;
@@ -130,6 +155,17 @@ export const MediaGalleryEditor: React.FC<MediaGalleryEditorProps> = ({
                 <Trash2 className="w-3.5 h-3.5" />
                 حذف
               </button>
+              {onSplitToImages && (
+                <button
+                  type="button"
+                  className={`${controlBtn} !text-[#4A6D22] dark:!text-[#D0E8B2]`}
+                  onClick={onSplitToImages}
+                  title="تبدیل به تصاویر تکی با قابلیت تغییر اندازه و جابجایی کنار هم"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  تبدیل به تصاویر قابل تغییر اندازه
+                </button>
+              )}
             </>
           )}
         </div>

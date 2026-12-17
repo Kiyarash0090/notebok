@@ -539,10 +539,58 @@ function findClosestLi(node: Node | null, root: HTMLElement): HTMLElement | null
   return null;
 }
 
+function isDirDiv(node: Node | null | undefined): node is HTMLElement {
+  if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
+  const el = node as HTMLElement;
+  const tag = el.tagName.toUpperCase();
+  const dir = el.getAttribute('data-dir');
+  return (tag === 'DIV' || tag === 'P') && (dir === 'rtl' || dir === 'ltr');
+}
+
+function findClosestDirDiv(node: Node | null, root: HTMLElement): HTMLElement | null {
+  let cur: Node | null = node;
+  while (cur && cur !== root) {
+    if (isDirDiv(cur)) return cur;
+    cur = cur.parentNode;
+  }
+  return null;
+}
+
+function createDirDiv(dir: 'rtl' | 'ltr'): HTMLElement {
+  const div = document.createElement('div');
+  div.setAttribute('data-dir', dir);
+  div.dir = dir;
+  div.className = dir === 'ltr' ? 'text-left' : 'text-right';
+  return div;
+}
+
+function setListDirection(listEl: HTMLElement, dir: 'rtl' | 'ltr' | null): void {
+  listEl.classList.remove('text-left', 'text-right');
+  if (dir) {
+    listEl.setAttribute('data-dir', dir);
+    listEl.dir = dir;
+    listEl.classList.add(dir === 'ltr' ? 'text-left' : 'text-right');
+  } else {
+    listEl.removeAttribute('data-dir');
+    listEl.dir = 'auto';
+  }
+  Array.from(listEl.children).forEach((c) => {
+    if (c.tagName.toUpperCase() === 'LI') {
+      (c as HTMLElement).dir = dir || 'auto';
+    }
+  });
+}
+
 function mergeAdjacentSameLists(listEl: HTMLElement): HTMLElement {
   const targetTag = listEl.tagName.toUpperCase();
+  const targetDir = listEl.getAttribute('data-dir') || '';
   const prev = listEl.previousSibling;
-  if (prev && prev.nodeType === Node.ELEMENT_NODE && (prev as HTMLElement).tagName.toUpperCase() === targetTag) {
+  if (
+    prev &&
+    prev.nodeType === Node.ELEMENT_NODE &&
+    (prev as HTMLElement).tagName.toUpperCase() === targetTag &&
+    ((prev as HTMLElement).getAttribute('data-dir') || '') === targetDir
+  ) {
     while (listEl.firstChild) {
       prev.appendChild(listEl.firstChild);
     }
@@ -550,7 +598,12 @@ function mergeAdjacentSameLists(listEl: HTMLElement): HTMLElement {
     listEl = prev as HTMLElement;
   }
   const next = listEl.nextSibling;
-  if (next && next.nodeType === Node.ELEMENT_NODE && (next as HTMLElement).tagName.toUpperCase() === targetTag) {
+  if (
+    next &&
+    next.nodeType === Node.ELEMENT_NODE &&
+    (next as HTMLElement).tagName.toUpperCase() === targetTag &&
+    ((next as HTMLElement).getAttribute('data-dir') || '') === targetDir
+  ) {
     while (next.firstChild) {
       listEl.appendChild(next.firstChild);
     }
@@ -751,24 +804,20 @@ function applyListToRichEditor(root: HTMLElement, listType: 'bullet' | 'ordered'
     if (idx === children.length && idx > 0) idx -= 1;
     // If pointing at a BR or sentinel at end, handle empty line
     let startIdx = idx;
-    if (children[startIdx] && !isBrNode(children[startIdx]) && !isListNode(children[startIdx])) {
-      while (startIdx > 0 && !isBrNode(children[startIdx - 1]) && !isListNode(children[startIdx - 1])) {
+    if (children[startIdx] && !isBrNode(children[startIdx]) && !isListNode(children[startIdx]) && !isDirDiv(children[startIdx])) {
+      while (startIdx > 0 && !isBrNode(children[startIdx - 1]) && !isListNode(children[startIdx - 1]) && !isDirDiv(children[startIdx - 1])) {
         startIdx -= 1;
       }
     }
-    if (children[startIdx] && isBrNode(children[startIdx])) {
-      lineRange.setStart(root, startIdx);
-    } else {
-      lineRange.setStart(root, startIdx);
-    }
+    lineRange.setStart(root, startIdx);
   } else {
     const top = findTopLevelChild(range.startContainer, root);
     if (!top) return;
-    if (isListNode(top)) {
+    if (isListNode(top) || isDirDiv(top)) {
       lineRange.setStartBefore(top);
     } else {
       let cur: Node = top;
-      while (cur.previousSibling && !isBrNode(cur.previousSibling) && !isListNode(cur.previousSibling)) {
+      while (cur.previousSibling && !isBrNode(cur.previousSibling) && !isListNode(cur.previousSibling) && !isDirDiv(cur.previousSibling)) {
         cur = cur.previousSibling;
       }
       lineRange.setStartBefore(cur);
@@ -783,11 +832,12 @@ function applyListToRichEditor(root: HTMLElement, listType: 'bullet' | 'ordered'
     while (
       endIdx < children.length &&
       !isBrNode(children[endIdx]) &&
-      !isListNode(children[endIdx])
+      !isListNode(children[endIdx]) &&
+      !isDirDiv(children[endIdx])
     ) {
       endIdx += 1;
     }
-    if (endIdx === idx && endIdx < children.length && isListNode(children[endIdx])) {
+    if (endIdx === idx && endIdx < children.length && (isListNode(children[endIdx]) || isDirDiv(children[endIdx]))) {
       endIdx += 1;
     }
     lineRange.setEnd(
@@ -797,11 +847,11 @@ function applyListToRichEditor(root: HTMLElement, listType: 'bullet' | 'ordered'
   } else {
     const top = findTopLevelChild(range.endContainer, root);
     if (!top) return;
-    if (isListNode(top)) {
+    if (isListNode(top) || isDirDiv(top)) {
       lineRange.setEndAfter(top);
     } else {
       let cur: Node = top;
-      while (cur.nextSibling && !isBrNode(cur.nextSibling) && !isListNode(cur.nextSibling)) {
+      while (cur.nextSibling && !isBrNode(cur.nextSibling) && !isListNode(cur.nextSibling) && !isDirDiv(cur.nextSibling)) {
         cur = cur.nextSibling;
       }
       lineRange.setEndAfter(cur);
@@ -811,6 +861,7 @@ function applyListToRichEditor(root: HTMLElement, listType: 'bullet' | 'ordered'
   const extracted = lineRange.extractContents();
   const lineGroups: Node[][] = [];
   let curGroup: Node[] = [];
+  let detectedDir: 'rtl' | 'ltr' | null = null;
 
   const pushGroup = (nodes: Node[]) => {
     // Trim pure sentinel BRs
@@ -826,11 +877,24 @@ function applyListToRichEditor(root: HTMLElement, listType: 'bullet' | 'ordered'
       curGroup = [];
       continue;
     }
+    if (isDirDiv(child)) {
+      if (curGroup.length > 0) {
+        pushGroup(curGroup);
+        curGroup = [];
+      }
+      const d = child.getAttribute('data-dir');
+      if (!detectedDir && (d === 'rtl' || d === 'ltr')) detectedDir = d;
+      const inner = Array.from(child.childNodes).filter((n) => !isBrNode(n));
+      lineGroups.push(inner);
+      continue;
+    }
     if (isListNode(child)) {
       if (curGroup.length > 0) {
         pushGroup(curGroup);
         curGroup = [];
       }
+      const d = child.getAttribute('data-dir');
+      if (!detectedDir && (d === 'rtl' || d === 'ltr')) detectedDir = d;
       for (const li of Array.from(child.children)) {
         if (li.tagName.toUpperCase() === 'LI') {
           const liNodes = Array.from(li.childNodes).filter((n) => !isBrNode(n));
@@ -848,9 +912,11 @@ function applyListToRichEditor(root: HTMLElement, listType: 'bullet' | 'ordered'
   }
 
   const listEl = createListContainer(listType);
+  if (detectedDir) setListDirection(listEl, detectedDir);
   const createdLis: HTMLElement[] = [];
   for (const grp of lineGroups) {
     const li = createListItem();
+    if (detectedDir) li.dir = detectedDir;
     grp.forEach((n) => li.appendChild(n));
     if (!hasMeaningfulContent(li)) {
       li.innerHTML = '';
@@ -870,7 +936,8 @@ function applyListToRichEditor(root: HTMLElement, listType: 'bullet' | 'ordered'
     !isSentinelBr(prevSib) &&
     prevSib.previousSibling &&
     !isBrNode(prevSib.previousSibling) &&
-    !isListNode(prevSib.previousSibling)
+    !isListNode(prevSib.previousSibling) &&
+    !isDirDiv(prevSib.previousSibling)
   ) {
     prevSib.parentNode?.removeChild(prevSib);
   }
@@ -902,6 +969,407 @@ function applyListToRichEditor(root: HTMLElement, listType: 'bullet' | 'ordered'
   document.dispatchEvent(new Event('selectionchange'));
 }
 
+function applyDirectionToRichEditor(root: HTMLElement, targetDir: 'rtl' | 'ltr'): void {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return;
+
+  const range = sel.getRangeAt(0);
+  if (!root.contains(range.commonAncestorContainer)) return;
+
+  // Empty editor -> start a directed line immediately
+  if (
+    root.childNodes.length === 0 ||
+    (root.childNodes.length === 1 && isBrNode(root.firstChild))
+  ) {
+    root.innerHTML = '';
+    const div = createDirDiv(targetDir);
+    div.appendChild(document.createElement('br'));
+    root.appendChild(div);
+
+    const r = document.createRange();
+    r.setStart(div, 0);
+    r.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r);
+    root.focus({ preventScroll: true });
+    root.dispatchEvent(new Event('input', { bubbles: true }));
+    document.dispatchEvent(new Event('selectionchange'));
+    return;
+  }
+
+  // Handle collapsed caret sitting directly on an empty line inside root
+  if (range.collapsed && range.startContainer === root) {
+    const children = Array.from(root.childNodes);
+    const idx = Math.min(range.startOffset, children.length);
+    const prev = idx > 0 ? children[idx - 1] : null;
+    const at = children[idx] || null;
+    const prevIsBoundary = !prev || isBrNode(prev) || isDirDiv(prev) || isListNode(prev);
+
+    if (prevIsBoundary && (!at || isBrNode(at) || isDirDiv(at) || isListNode(at))) {
+      const div = createDirDiv(targetDir);
+      div.appendChild(document.createElement('br'));
+
+      if (at && isBrNode(at)) {
+        if (isSentinelBr(at)) {
+          root.replaceChild(div, at);
+          if (prev && isBrNode(prev) && !isSentinelBr(prev)) {
+            root.removeChild(prev);
+          }
+        } else {
+          root.replaceChild(div, at);
+        }
+      } else if (prev && isBrNode(prev) && !isSentinelBr(prev) && (at && (isDirDiv(at) || isListNode(at)))) {
+        root.replaceChild(div, prev);
+      } else {
+        root.insertBefore(div, at);
+      }
+
+      const r = document.createRange();
+      r.setStart(div, 0);
+      r.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(r);
+      root.focus({ preventScroll: true });
+      root.dispatchEvent(new Event('input', { bubbles: true }));
+      document.dispatchEvent(new Event('selectionchange'));
+      return;
+    }
+  }
+
+  const startLi = findClosestLi(range.startContainer, root);
+  const endLi = findClosestLi(range.endContainer, root);
+  const startDirDiv = findClosestDirDiv(range.startContainer, root);
+  const endDirDiv = findClosestDirDiv(range.endContainer, root);
+
+  // Split partial lists if selection starts/ends mid-list so unselected items keep their direction
+  if (startLi && isListNode(startLi.parentElement)) {
+    const parentList = startLi.parentElement;
+    const prevDir = parentList.getAttribute('data-dir');
+    const validPrevDir = prevDir === 'rtl' || prevDir === 'ltr' ? prevDir : null;
+    const lis = Array.from(parentList.children).filter(
+      (c): c is HTMLElement => c.tagName.toUpperCase() === 'LI'
+    );
+    const idx = lis.indexOf(startLi);
+    if (idx > 0) {
+      const beforeList = createListContainer(
+        parentList.tagName.toUpperCase() === 'OL' ? 'ordered' : 'bullet'
+      );
+      if (validPrevDir) setListDirection(beforeList, validPrevDir);
+      lis.slice(0, idx).forEach((li) => beforeList.appendChild(li));
+      parentList.parentNode?.insertBefore(beforeList, parentList);
+    }
+  }
+  if (endLi && isListNode(endLi.parentElement)) {
+    const parentList = endLi.parentElement;
+    const prevDir = parentList.getAttribute('data-dir');
+    const validPrevDir = prevDir === 'rtl' || prevDir === 'ltr' ? prevDir : null;
+    const lis = Array.from(parentList.children).filter(
+      (c): c is HTMLElement => c.tagName.toUpperCase() === 'LI'
+    );
+    const idx = lis.indexOf(endLi);
+    if (idx !== -1 && idx < lis.length - 1) {
+      const afterList = createListContainer(
+        parentList.tagName.toUpperCase() === 'OL' ? 'ordered' : 'bullet'
+      );
+      if (validPrevDir) setListDirection(afterList, validPrevDir);
+      lis.slice(idx + 1).forEach((li) => afterList.appendChild(li));
+      parentList.parentNode?.insertBefore(afterList, parentList.nextSibling);
+    }
+  }
+
+  // If collapsed inside a dirDiv -> toggle or switch its direction in place without disturbing surrounding lines
+  if (range.collapsed && startDirDiv && startDirDiv === endDirDiv) {
+    const currentDir = startDirDiv.getAttribute('data-dir');
+    if (currentDir === targetDir) {
+      // Unwrap dirDiv back to a plain line
+      const frag = document.createDocumentFragment();
+      if (
+        startDirDiv.previousSibling &&
+        !isBrNode(startDirDiv.previousSibling) &&
+        !isListNode(startDirDiv.previousSibling) &&
+        !isDirDiv(startDirDiv.previousSibling)
+      ) {
+        frag.appendChild(document.createElement('br'));
+      }
+      const children = Array.from(startDirDiv.childNodes);
+      while (children.length > 0 && isBrNode(children[children.length - 1])) {
+        children.pop();
+      }
+      let focusNode: Node;
+      let focusOffset = 0;
+      if (children.length === 0) {
+        const zwsp = document.createTextNode('\u200B');
+        frag.appendChild(zwsp);
+        focusNode = zwsp;
+        focusOffset = 1;
+      } else {
+        children.forEach((c) => frag.appendChild(c));
+        focusNode = children[children.length - 1];
+        focusOffset =
+          focusNode.nodeType === Node.TEXT_NODE
+            ? focusNode.textContent?.length || 0
+            : focusNode.childNodes.length;
+      }
+      if (
+        startDirDiv.nextSibling &&
+        !isBrNode(startDirDiv.nextSibling) &&
+        !isListNode(startDirDiv.nextSibling) &&
+        !isDirDiv(startDirDiv.nextSibling)
+      ) {
+        frag.appendChild(document.createElement('br'));
+      } else if (!startDirDiv.nextSibling && children.length === 0) {
+        const sentinel = document.createElement('br');
+        sentinel.setAttribute('data-sentinel', 'true');
+        frag.appendChild(sentinel);
+      }
+      startDirDiv.parentNode?.replaceChild(frag, startDirDiv);
+
+      const r = document.createRange();
+      if (focusNode.nodeType === Node.TEXT_NODE) {
+        r.setStart(focusNode, focusOffset);
+      } else {
+        r.setStartAfter(focusNode);
+      }
+      r.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(r);
+    } else {
+      startDirDiv.setAttribute('data-dir', targetDir);
+      startDirDiv.dir = targetDir;
+      startDirDiv.className = targetDir === 'ltr' ? 'text-left' : 'text-right';
+    }
+
+    root.focus({ preventScroll: true });
+    root.dispatchEvent(new Event('input', { bubbles: true }));
+    document.dispatchEvent(new Event('selectionchange'));
+    return;
+  }
+
+  // Compute top-level range across root covering all touched lines/lists/dirDivs
+  const lineRange = document.createRange();
+  const isBlockBoundary = (n: Node | null | undefined) =>
+    isBrNode(n) || isListNode(n) || isDirDiv(n);
+
+  if (range.startContainer === root) {
+    const children = Array.from(root.childNodes);
+    let idx = Math.min(range.startOffset, children.length);
+    if (idx === children.length && idx > 0) idx -= 1;
+    let startIdx = idx;
+    if (children[startIdx] && !isBlockBoundary(children[startIdx])) {
+      while (startIdx > 0 && !isBlockBoundary(children[startIdx - 1])) {
+        startIdx -= 1;
+      }
+    }
+    lineRange.setStart(root, startIdx);
+  } else {
+    const top = findTopLevelChild(range.startContainer, root);
+    if (!top) return;
+    if (isListNode(top) || isDirDiv(top)) {
+      lineRange.setStartBefore(top);
+    } else {
+      let cur: Node = top;
+      while (cur.previousSibling && !isBlockBoundary(cur.previousSibling)) {
+        cur = cur.previousSibling;
+      }
+      lineRange.setStartBefore(cur);
+    }
+  }
+
+  if (range.endContainer === root) {
+    const children = Array.from(root.childNodes);
+    let idx = Math.max(0, Math.min(range.endOffset, children.length));
+    if (idx > 0 && isSentinelBr(children[idx - 1])) idx -= 1;
+    let endIdx = idx;
+    while (endIdx < children.length && !isBlockBoundary(children[endIdx])) {
+      endIdx += 1;
+    }
+    if (endIdx === idx && endIdx < children.length && (isListNode(children[endIdx]) || isDirDiv(children[endIdx]))) {
+      endIdx += 1;
+    }
+    lineRange.setEnd(
+      root,
+      lineRange.startContainer === root ? Math.max(endIdx, lineRange.startOffset) : endIdx
+    );
+  } else {
+    const top = findTopLevelChild(range.endContainer, root);
+    if (!top) return;
+    if (isListNode(top) || isDirDiv(top)) {
+      lineRange.setEndAfter(top);
+    } else {
+      let cur: Node = top;
+      while (cur.nextSibling && !isBlockBoundary(cur.nextSibling)) {
+        cur = cur.nextSibling;
+      }
+      lineRange.setEndAfter(cur);
+    }
+  }
+
+  const prevBeforeRange =
+    lineRange.startContainer === root && lineRange.startOffset > 0
+      ? root.childNodes[lineRange.startOffset - 1]
+      : null;
+  const nextAfterRange =
+    lineRange.endContainer === root && lineRange.endOffset < root.childNodes.length
+      ? root.childNodes[lineRange.endOffset]
+      : null;
+
+  const extracted = lineRange.extractContents();
+  type Unit =
+    | { kind: 'line'; nodes: Node[]; dir?: 'rtl' | 'ltr' }
+    | { kind: 'list'; el: HTMLElement; dir?: 'rtl' | 'ltr' };
+
+  const units: Unit[] = [];
+  let curNodes: Node[] = [];
+  let sawInlineOrBreak = false;
+
+  const flushCur = () => {
+    const filtered = curNodes.filter((n) => !isSentinelBr(n));
+    if (filtered.length > 0 || sawInlineOrBreak) {
+      units.push({ kind: 'line', nodes: filtered });
+    }
+    curNodes = [];
+    sawInlineOrBreak = false;
+  };
+
+  for (const child of Array.from(extracted.childNodes)) {
+    if (isSentinelBr(child)) {
+      if (curNodes.length > 0) flushCur();
+      continue;
+    }
+    if (isBrNode(child)) {
+      if (curNodes.length > 0 || units.length === 0 || units[units.length - 1].kind === 'line') {
+        sawInlineOrBreak = true;
+        flushCur();
+      } else {
+        // Blank line immediately following a dirDiv or list
+        units.push({ kind: 'line', nodes: [] });
+      }
+      continue;
+    }
+    if (isDirDiv(child)) {
+      if (curNodes.length > 0) flushCur();
+      const d = child.getAttribute('data-dir') as 'rtl' | 'ltr';
+      const innerNodes = Array.from(child.childNodes);
+      while (innerNodes.length > 0 && isBrNode(innerNodes[innerNodes.length - 1])) {
+        innerNodes.pop();
+      }
+      units.push({ kind: 'line', nodes: innerNodes, dir: d });
+      continue;
+    }
+    if (isListNode(child)) {
+      if (curNodes.length > 0) flushCur();
+      const d = child.getAttribute('data-dir');
+      units.push({
+        kind: 'list',
+        el: child,
+        dir: d === 'rtl' || d === 'ltr' ? d : undefined,
+      });
+      continue;
+    }
+    curNodes.push(child);
+    sawInlineOrBreak = true;
+  }
+  if (curNodes.length > 0 || units.length === 0) {
+    flushCur();
+  }
+
+  const allAlreadyTarget = units.length > 0 && units.every((u) => u.dir === targetDir);
+  const nextDir = allAlreadyTarget ? null : targetDir;
+
+  const frag = document.createDocumentFragment();
+  const focusNodes: Node[] = [];
+
+  units.forEach((u, uIdx) => {
+    const prevUnit = uIdx > 0 ? units[uIdx - 1] : null;
+    if (u.kind === 'list') {
+      setListDirection(u.el, nextDir);
+      frag.appendChild(u.el);
+      focusNodes.push(u.el);
+      return;
+    }
+
+    if (nextDir) {
+      const div = createDirDiv(nextDir);
+      const meaningful = u.nodes.filter(
+        (n) => n.nodeType !== Node.TEXT_NODE || (n.textContent || '').replace(/\u200B/g, '') !== ''
+      );
+      if (meaningful.length === 0) {
+        div.appendChild(document.createElement('br'));
+      } else {
+        meaningful.forEach((n) => div.appendChild(n));
+      }
+      frag.appendChild(div);
+      focusNodes.push(div);
+    } else {
+      // Unwrapped plain line
+      const prevWasPlain = prevUnit
+        ? prevUnit.kind === 'line'
+        : Boolean(prevBeforeRange && !isBrNode(prevBeforeRange) && !isDirDiv(prevBeforeRange) && !isListNode(prevBeforeRange));
+      if (prevWasPlain) {
+        frag.appendChild(document.createElement('br'));
+      }
+      if (u.nodes.length === 0) {
+        const zwsp = document.createTextNode('\u200B');
+        frag.appendChild(zwsp);
+        focusNodes.push(zwsp);
+      } else {
+        u.nodes.forEach((n) => {
+          frag.appendChild(n);
+          focusNodes.push(n);
+        });
+      }
+    }
+  });
+
+  if (!nextDir) {
+    const lastUnit = units[units.length - 1];
+    if (
+      lastUnit &&
+      lastUnit.kind === 'line' &&
+      nextAfterRange &&
+      !isBrNode(nextAfterRange) &&
+      !isDirDiv(nextAfterRange) &&
+      !isListNode(nextAfterRange)
+    ) {
+      frag.appendChild(document.createElement('br'));
+    } else if (
+      lastUnit &&
+      lastUnit.kind === 'line' &&
+      lastUnit.nodes.length === 0 &&
+      !nextAfterRange
+    ) {
+      const sentinel = document.createElement('br');
+      sentinel.setAttribute('data-sentinel', 'true');
+      frag.appendChild(sentinel);
+    }
+  }
+
+  lineRange.insertNode(frag);
+
+  // Merge any adjacent same-direction lists
+  Array.from(root.querySelectorAll('ul, ol')).forEach((l) => {
+    if (l.isConnected) mergeAdjacentSameLists(l as HTMLElement);
+  });
+
+  if (focusNodes.length > 0) {
+    const first = focusNodes[0];
+    const last = focusNodes[focusNodes.length - 1];
+    if (range.collapsed && first === last && first.isConnected) {
+      const r = document.createRange();
+      r.selectNodeContents(first);
+      r.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(r);
+    } else if (first.isConnected && last.isConnected) {
+      selectNodeSpan(sel, first, last);
+    }
+  }
+
+  root.focus({ preventScroll: true });
+  root.dispatchEvent(new Event('input', { bubbles: true }));
+  document.dispatchEvent(new Event('selectionchange'));
+}
+
 export const applyMark = (mark: string): { id: string; text: string } | null => {
   if (mark === 'math') {
     applyInlineMath();
@@ -916,6 +1384,10 @@ export const applyMark = (mark: string): { id: string; text: string } | null => 
     }
     if (mark === 'orderedList') {
       applyListToRichEditor(richRoot, 'ordered');
+      return null;
+    }
+    if (mark === 'dir:rtl' || mark === 'dir:ltr') {
+      applyDirectionToRichEditor(richRoot, mark === 'dir:rtl' ? 'rtl' : 'ltr');
       return null;
     }
     applyMarkToRichEditor(richRoot, mark);

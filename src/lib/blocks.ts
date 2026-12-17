@@ -1,10 +1,102 @@
 import { CheckCircle2, Info, Lightbulb, LucideIcon, OctagonX, TriangleAlert } from 'lucide-react';
-import { CalloutTone, ChecklistItem, Note, NoteAttachment, NoteBlock, TableCell, TableData } from '../types';
+import { BranchConnectorStyle, BranchData, BranchNode, CalloutTone, ChecklistItem, Note, NoteAttachment, NoteBlock, TableCell, TableData } from '../types';
+import { isHeicFile } from './media';
 
 let counter = 0;
 export const uid = (prefix: string) => {
   counter += 1;
   return `${prefix}_${Date.now().toString(36)}${counter.toString(36)}`;
+};
+
+export const createBranchNode = (
+  text = '',
+  overrides: Partial<BranchNode> = {}
+): BranchNode => ({
+  id: uid('br'),
+  text,
+  ...overrides,
+});
+
+export type BranchPresetKind = 'tree-2' | 'tree-3' | 'tree-nested' | 'brace-3' | 'brace-4';
+
+export const createBranchData = (
+  preset: BranchPresetKind | BranchConnectorStyle = 'lines'
+): BranchData => {
+  if (preset === 'brace' || preset === 'brace-3') {
+    return {
+      dir: 'rtl',
+      root: createBranchNode('عنوان', {
+        style: 'brace',
+        children: [
+          createBranchNode('مورد ۱'),
+          createBranchNode('مورد ۲'),
+          createBranchNode('مورد ۳'),
+        ],
+      }),
+    };
+  }
+  if (preset === 'brace-4') {
+    return {
+      dir: 'rtl',
+      root: createBranchNode('عنوان', {
+        style: 'brace',
+        children: [
+          createBranchNode('۱'),
+          createBranchNode('۲'),
+          createBranchNode('۳'),
+          createBranchNode('۴'),
+        ],
+      }),
+    };
+  }
+  if (preset === 'tree-2') {
+    return {
+      dir: 'rtl',
+      root: createBranchNode('عنوان', {
+        style: 'lines',
+        children: [createBranchNode('شاخه ۱'), createBranchNode('شاخه ۲')],
+      }),
+    };
+  }
+  if (preset === 'tree-nested') {
+    return {
+      dir: 'rtl',
+      root: createBranchNode('موضوع', {
+        style: 'lines',
+        children: [
+          createBranchNode('شاخه ۱', {
+            style: 'lines',
+            children: [createBranchNode('زیرشاخه ۱'), createBranchNode('زیرشاخه ۲')],
+          }),
+          createBranchNode('شاخه ۲', {
+            style: 'lines',
+            children: [createBranchNode('زیرشاخه ۱'), createBranchNode('زیرشاخه ۲')],
+          }),
+          createBranchNode('شاخه ۳', { hasLine: true }),
+        ],
+      }),
+    };
+  }
+  return {
+    dir: 'rtl',
+    root: createBranchNode('عنوان', {
+      style: 'lines',
+      children: [
+        createBranchNode('شاخه ۱'),
+        createBranchNode('شاخه ۲'),
+        createBranchNode('شاخه ۳'),
+      ],
+    }),
+  };
+};
+
+export const flattenBranchTexts = (node?: BranchNode): string[] => {
+  if (!node) return [];
+  const out = [stripLineDirTags(node.text)];
+  for (const child of node.children || []) {
+    out.push(...flattenBranchTexts(child));
+  }
+  return out;
 };
 
 export const createBlock = (type: NoteBlock['type'], overrides: Partial<NoteBlock> = {}): NoteBlock => {
@@ -16,6 +108,7 @@ export const createBlock = (type: NoteBlock['type'], overrides: Partial<NoteBloc
   if (type === 'checklist') block.items = [{ id: uid('chk'), text: '', done: false }];
   if (type === 'table') block.table = createTableData(3, 3);
   if (type === 'mediaGallery') block.gallery = { items: [] };
+  if (type === 'branch') block.branch = createBranchData('lines');
   return { ...block, ...overrides };
 };
 
@@ -136,7 +229,7 @@ export const unifyParagraphBlocks = (blocks: NoteBlock[], allowEmpty = false): N
   const result: NoteBlock[] = [];
   for (const b of blocks) {
     const prev = result[result.length - 1];
-    if (b.type === 'paragraph' && prev && prev.type === 'paragraph') {
+    if (b.type === 'paragraph' && prev && prev.type === 'paragraph' && !b.inRow && !prev.inRow) {
       const aText = prev.text || '';
       const bText = b.text || '';
       if (!aText && !bText) continue;
@@ -189,6 +282,19 @@ export const ensureEditableBlocks = (note: Note): NoteBlock[] => {
   return unifyParagraphBlocks(ensureBlocks(note), false);
 };
 
+const LINE_DIR_STRIP_RE = /^<div\s+dir="(?:rtl|ltr)">([\s\S]*)<\/div>$/i;
+
+export const stripLineDirTags = (text: string): string => {
+  if (!text || !text.includes('<div')) return text;
+  return text
+    .split('\n')
+    .map((line) => {
+      const m = line.match(LINE_DIR_STRIP_RE);
+      return m ? m[1] : line;
+    })
+    .join('\n');
+};
+
 // Plain-text mirror kept on note.content so server-side search keeps working.
 // Empty blocks contribute nothing, so placeholder markers never pollute search.
 export const blocksToPlainText = (blocks: NoteBlock[]): string =>
@@ -201,8 +307,8 @@ export const blocksToPlainText = (blocks: NoteBlock[]): string =>
           return block.caption || '';
         case 'checklist':
           return (block.items || [])
-            .filter((item) => item.text.trim() !== '')
-            .map((item) => `${item.done ? '[x]' : '[ ]'} ${item.text}`)
+            .filter((item) => stripLineDirTags(item.text).trim() !== '')
+            .map((item) => `${item.done ? '[x]' : '[ ]'} ${stripLineDirTags(item.text)}`)
             .join('\n');
         case 'math':
           return block.text.trim() ? `$$${block.text}$$` : '';
@@ -216,8 +322,13 @@ export const blocksToPlainText = (blocks: NoteBlock[]): string =>
             .map((it) => it.caption || '')
             .filter((c) => c.trim() !== '')
             .join(' ');
+        case 'branch':
+          return flattenBranchTexts(block.branch?.root)
+            .map((t) => t.trim())
+            .filter(Boolean)
+            .join(' — ');
         default:
-          return block.text;
+          return stripLineDirTags(block.text);
       }
     })
     .filter((line) => line.trim() !== '')
@@ -225,7 +336,13 @@ export const blocksToPlainText = (blocks: NoteBlock[]): string =>
 
 export const countBlockWords = (blocks: NoteBlock[]): number => {
   const text = blocks
-    .map((b) => (b.type === 'checklist' ? (b.items || []).map((i) => i.text).join(' ') : b.text))
+    .map((b) =>
+      b.type === 'checklist'
+        ? (b.items || []).map((i) => stripLineDirTags(i.text)).join(' ')
+        : b.type === 'branch'
+        ? flattenBranchTexts(b.branch?.root).join(' ')
+        : stripLineDirTags(b.text)
+    )
     .join(' ');
   return text.trim().split(/\s+/).filter(Boolean).length;
 };
@@ -235,7 +352,7 @@ export const pruneEmptyBlocks = (blocks: NoteBlock[]): NoteBlock[] =>
   blocks
     .map((block) =>
       block.type === 'checklist'
-        ? { ...block, items: (block.items || []).filter((item) => item.text.trim() !== '') }
+        ? { ...block, items: (block.items || []).filter((item) => stripLineDirTags(item.text).trim() !== '') }
         : block
     )
     .filter((block) => {
@@ -244,7 +361,8 @@ export const pruneEmptyBlocks = (blocks: NoteBlock[]): NoteBlock[] =>
       if (block.type === 'checklist') return (block.items || []).length > 0;
       if (block.type === 'table') return (block.table?.cells || []).some((c) => c.text.trim() !== '');
       if (block.type === 'mediaGallery') return (block.gallery?.items || []).length > 0;
-      return block.text.trim() !== '';
+      if (block.type === 'branch') return Boolean(block.branch?.root);
+      return stripLineDirTags(block.text).trim() !== '';
     });
 
 // Attachments actually referenced by media blocks, so removing a block drops its file too.
@@ -252,6 +370,114 @@ export const usedAttachments = (blocks: NoteBlock[], attachments: NoteAttachment
   const ids = new Set(blocks.filter((b) => b.type === 'media' && b.attachmentId).map((b) => b.attachmentId));
   return attachments.filter((a) => ids.has(a.id));
 };
+
+export function resolveMediaAttachment(
+  block: NoteBlock,
+  attachmentMap: Map<string, NoteAttachment>
+): NoteAttachment | undefined {
+  if (block.type !== 'media') return undefined;
+  const found = block.attachmentId ? attachmentMap.get(block.attachmentId) : undefined;
+  if (found) return found;
+  if (block.text) {
+    const isAudio = block.text.startsWith('data:audio') || /\.(mp3|wav|ogg|m4a|webm|aac)(\?.*)?$/i.test(block.text);
+    const isVideo = block.text.startsWith('data:video') || /\.(mp4|webm|mov|mkv)(\?.*)?$/i.test(block.text);
+    const isImage =
+      block.text.startsWith('data:image') || /\.(png|jpe?g|gif|webp|svg|heic|heif)(\?.*)?$/i.test(block.text);
+    return {
+      id: block.attachmentId || block.id,
+      name: block.caption || (isAudio ? 'ویس ضبط‌شده' : isVideo ? 'ویدیو' : isImage ? 'تصویر' : 'رسانه'),
+      type: isAudio ? 'audio' : isVideo ? 'video' : isImage ? 'image' : 'document',
+      mimeType: isAudio ? 'audio/webm' : '',
+      size: 0,
+      url: block.text,
+      createdAt: new Date().toISOString(),
+    };
+  }
+  return undefined;
+}
+
+export function isImageMediaBlock(
+  block: NoteBlock,
+  attachmentMap: Map<string, NoteAttachment>
+): boolean {
+  if (block.type !== 'media') return false;
+  const att = resolveMediaAttachment(block, attachmentMap);
+  if (!att) return false;
+  return att.type === 'image' || (att.type === 'document' && isHeicFile(att));
+}
+
+export type BlockRenderGroup =
+  | { kind: 'single'; block: NoteBlock }
+  | { kind: 'mediaRow'; blocks: NoteBlock[] };
+
+// Groups consecutive image media blocks (and any adjacent `inRow` text blocks)
+// into horizontal wrap rows so text can be written in empty spaces beside shrunk images.
+export function groupBlocksForRender(
+  blocks: NoteBlock[],
+  attachments: NoteAttachment[] = []
+): BlockRenderGroup[] {
+  const attachmentMap = new Map(attachments.map((a) => [a.id, a]));
+  const groups: BlockRenderGroup[] = [];
+  let pendingInRow: NoteBlock[] = [];
+
+  const flushPending = () => {
+    for (const b of pendingInRow) {
+      groups.push({ kind: 'single', block: b });
+    }
+    pendingInRow = [];
+  };
+
+  for (const block of blocks) {
+    if (isImageMediaBlock(block, attachmentMap)) {
+      const prev = groups[groups.length - 1];
+      if (prev && prev.kind === 'mediaRow' && !block.newRow) {
+        if (pendingInRow.length === 0) {
+          prev.blocks.push(block);
+        } else if (!pendingInRow[0]?.newRow) {
+          prev.blocks.push(...pendingInRow, block);
+          pendingInRow = [];
+        } else {
+          groups.push({ kind: 'mediaRow', blocks: [...pendingInRow, block] });
+          pendingInRow = [];
+        }
+      } else {
+        groups.push({ kind: 'mediaRow', blocks: [...pendingInRow, block] });
+        pendingInRow = [];
+      }
+    } else if (block.inRow) {
+      const prev = groups[groups.length - 1];
+      if (prev && prev.kind === 'mediaRow' && !block.newRow && pendingInRow.length === 0) {
+        prev.blocks.push(block);
+      } else {
+        pendingInRow.push(block);
+      }
+    } else {
+      flushPending();
+      groups.push({ kind: 'single', block });
+    }
+  }
+
+  flushPending();
+  return groups;
+}
+
+// Clears orphaned `inRow` flags on blocks that no longer share a row with any image.
+export function sanitizeInRowBlocks(
+  blocks: NoteBlock[],
+  attachments: NoteAttachment[] = []
+): NoteBlock[] {
+  const groups = groupBlocksForRender(blocks, attachments);
+  const orphanIds = new Set<string>();
+  for (const g of groups) {
+    if (g.kind === 'single' && g.block.inRow) {
+      orphanIds.add(g.block.id);
+    }
+  }
+  if (orphanIds.size === 0) return blocks;
+  return blocks.map((b) =>
+    orphanIds.has(b.id) ? { ...b, inRow: undefined } : b
+  );
+}
 
 export const BLOCK_LABELS: Record<NoteBlock['type'], string> = {
   paragraph: 'متن',
@@ -265,6 +491,7 @@ export const BLOCK_LABELS: Record<NoteBlock['type'], string> = {
   checklist: 'چک‌لیست',
   table: 'جدول',
   mediaGallery: 'گالری رسانه',
+  branch: 'نمودار شاخه‌ای / آکولاد',
 };
 
 export const CALLOUT_STYLES: Record<CalloutTone, { label: string; icon: LucideIcon; light: string; dark: string; text: string }> = {

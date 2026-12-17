@@ -84,6 +84,7 @@ export const RICH_MARK_CLASSES = {
 
 export const BULLET_LINE_RE = /^[-*•]\s(.*)$/;
 export const ORDERED_LINE_RE = /^(\d+)[\.\)]\s(.*)$/;
+export const LINE_DIR_RE = /^<div\s+dir="(rtl|ltr)">([\s\S]*)<\/div>$/i;
 
 export function escapeHtml(str: string): string {
   return str
@@ -282,37 +283,52 @@ export function markdownToEditorHtml(text: string, renderMath = true, renderList
   const lines = text.split('\n');
   type HtmlChunk =
     | { kind: 'line'; html: string; isEmpty: boolean }
-    | { kind: 'ul'; items: string[] }
-    | { kind: 'ol'; items: string[] };
+    | { kind: 'dirLine'; dir: 'rtl' | 'ltr'; html: string; isEmpty: boolean }
+    | { kind: 'ul'; dir?: 'rtl' | 'ltr'; items: string[] }
+    | { kind: 'ol'; dir?: 'rtl' | 'ltr'; items: string[] };
 
   const chunks: HtmlChunk[] = [];
 
   for (const line of lines) {
+    const dirMatch = line.match(LINE_DIR_RE);
+    const lineDir = dirMatch ? (dirMatch[1].toLowerCase() as 'rtl' | 'ltr') : undefined;
+    const innerLine = dirMatch ? dirMatch[2] : line;
+
     if (renderLists) {
-      const bMatch = line.match(BULLET_LINE_RE);
+      const bMatch = innerLine.match(BULLET_LINE_RE);
       if (bMatch) {
         const itemHtml = renderInlineLineHtml(bMatch[1], renderMath) || '<br>';
         const last = chunks[chunks.length - 1];
-        if (last && last.kind === 'ul') last.items.push(itemHtml);
-        else chunks.push({ kind: 'ul', items: [itemHtml] });
+        if (last && last.kind === 'ul' && last.dir === lineDir) last.items.push(itemHtml);
+        else chunks.push({ kind: 'ul', dir: lineDir, items: [itemHtml] });
         continue;
       }
 
-      const oMatch = line.match(ORDERED_LINE_RE);
+      const oMatch = innerLine.match(ORDERED_LINE_RE);
       if (oMatch) {
         const itemHtml = renderInlineLineHtml(oMatch[2], renderMath) || '<br>';
         const last = chunks[chunks.length - 1];
-        if (last && last.kind === 'ol') last.items.push(itemHtml);
-        else chunks.push({ kind: 'ol', items: [itemHtml] });
+        if (last && last.kind === 'ol' && last.dir === lineDir) last.items.push(itemHtml);
+        else chunks.push({ kind: 'ol', dir: lineDir, items: [itemHtml] });
         continue;
       }
     }
 
-    chunks.push({
-      kind: 'line',
-      html: renderInlineLineHtml(line, renderMath),
-      isEmpty: line === '',
-    });
+    if (lineDir) {
+      const rendered = renderInlineLineHtml(innerLine, renderMath);
+      chunks.push({
+        kind: 'dirLine',
+        dir: lineDir,
+        html: rendered || '<br>',
+        isEmpty: innerLine === '',
+      });
+    } else {
+      chunks.push({
+        kind: 'line',
+        html: renderInlineLineHtml(line, renderMath),
+        isEmpty: line === '',
+      });
+    }
   }
 
   let out = '';
@@ -326,13 +342,23 @@ export function markdownToEditorHtml(text: string, renderMath = true, renderList
         out += '<br>';
       }
       const tag = cur.kind;
-      const listCls = cur.kind === 'ul' ? RICH_MARK_CLASSES.bulletList : RICH_MARK_CLASSES.orderedList;
+      const alignCls = cur.dir === 'ltr' ? ' text-left' : cur.dir === 'rtl' ? ' text-right' : '';
+      const listCls =
+        (cur.kind === 'ul' ? RICH_MARK_CLASSES.bulletList : RICH_MARK_CLASSES.orderedList) + alignCls;
+      const dirAttr = cur.dir ? ` data-dir="${cur.dir}" dir="${cur.dir}"` : ' dir="auto"';
+      const itemDir = cur.dir || 'auto';
       const lis = cur.items
-        .map((html) => `<li dir="auto" class="${RICH_MARK_CLASSES.listItem}">${html}</li>`)
+        .map((html) => `<li dir="${itemDir}" class="${RICH_MARK_CLASSES.listItem}">${html}</li>`)
         .join('');
-      out += `<${tag} dir="auto" class="${listCls}">${lis}</${tag}>`;
+      out += `<${tag}${dirAttr} class="${listCls}">${lis}</${tag}>`;
+    } else if (cur.kind === 'dirLine') {
+      if (prev && prev.kind === 'line' && prev.isEmpty) {
+        out += '<br>';
+      }
+      const alignCls = cur.dir === 'ltr' ? 'text-left' : 'text-right';
+      out += `<div data-dir="${cur.dir}" dir="${cur.dir}" class="${alignCls}">${cur.html}</div>`;
     } else if (isLast && cur.isEmpty && chunks.length > 1) {
-      if (prev && (prev.kind === 'ul' || prev.kind === 'ol')) {
+      if (prev && (prev.kind === 'ul' || prev.kind === 'ol' || prev.kind === 'dirLine')) {
         out += '\u200B<br data-sentinel="true">';
       } else {
         out += '<br><br data-sentinel="true">';
@@ -393,6 +419,8 @@ function serializeChildren(node: Node): string {
 
     if (tag === 'UL' || tag === 'OL') {
       const isOrdered = tag === 'OL';
+      const listDir = el.getAttribute('data-dir');
+      const hasListDir = listDir === 'rtl' || listDir === 'ltr';
       if (i > 0 && !out.endsWith('\n')) {
         out += '\n';
       }
@@ -403,12 +431,9 @@ function serializeChildren(node: Node): string {
       let orderIdx = 1;
       for (const li of listItems) {
         const liText = serializeChildren(li).replace(/\n+$/g, '');
-        if (isOrdered) {
-          itemLines.push(`${orderIdx}. ${liText}`);
-          orderIdx += 1;
-        } else {
-          itemLines.push(`- ${liText}`);
-        }
+        const rawLine = isOrdered ? `${orderIdx}. ${liText}` : `- ${liText}`;
+        if (isOrdered) orderIdx += 1;
+        itemLines.push(hasListDir ? `<div dir="${listDir}">${rawLine}</div>` : rawLine);
       }
       out += itemLines.join('\n');
       if (i < children.length - 1) {
@@ -429,9 +454,27 @@ function serializeChildren(node: Node): string {
     }
 
     if (tag === 'DIV' || tag === 'P') {
-      const inner = serializeChildren(el);
+      const explicitDir = el.getAttribute('data-dir');
+      let inner = serializeChildren(el);
       if (i > 0 && !out.endsWith('\n')) {
         out += '\n';
+      }
+      if (explicitDir === 'rtl' || explicitDir === 'ltr') {
+        if (
+          el.lastChild &&
+          el.lastChild.nodeType === Node.ELEMENT_NODE &&
+          (el.lastChild as HTMLElement).tagName.toUpperCase() === 'BR'
+        ) {
+          inner = inner.replace(/\n$/, '');
+        }
+        out += inner
+          .split('\n')
+          .map((line) => `<div dir="${explicitDir}">${line}</div>`)
+          .join('\n');
+        if (i < children.length - 1 && !out.endsWith('\n')) {
+          out += '\n';
+        }
+        continue;
       }
       if (inner === '\n') {
         out += '\n';
@@ -628,12 +671,26 @@ export function getActiveMarksAtSelection(root: HTMLElement): {
   let node: Node | null = sel.anchorNode;
   if (!node || !root.contains(node)) return { marks: active, highlightColor };
 
+  if (node === root) {
+    const child =
+      root.childNodes[sel.anchorOffset] || root.childNodes[Math.max(0, sel.anchorOffset - 1)];
+    if (child && child.nodeType === Node.ELEMENT_NODE) {
+      const dir = (child as HTMLElement).getAttribute('data-dir');
+      if (dir === 'rtl' || dir === 'ltr') active.add(`dir:${dir}`);
+    }
+  }
+
   const marks = ['bold', 'italic', 'underline', 'strike', 'code', 'highlight'];
   while (node && node !== root) {
     if (node.nodeType === Node.ELEMENT_NODE) {
-      const tag = (node as HTMLElement).tagName.toUpperCase();
+      const el = node as HTMLElement;
+      const tag = el.tagName.toUpperCase();
       if (tag === 'UL') active.add('bulletList');
       if (tag === 'OL') active.add('orderedList');
+      const dir = el.getAttribute('data-dir');
+      if (dir === 'rtl' || dir === 'ltr') {
+        active.add(`dir:${dir}`);
+      }
     }
     for (const m of marks) {
       if (matchesMarkTag(node, m)) {
@@ -664,15 +721,33 @@ export function tryAutoConvertListPrefix(root: HTMLElement): boolean {
   const node = range.startContainer;
   if (node.nodeType !== Node.TEXT_NODE || !root.contains(node)) return false;
 
-  // Must be directly inside root (not already inside LI, CODE, or other wrapper)
-  if (node.parentNode !== root) return false;
+  const parentEl = node.parentNode as HTMLElement | null;
+  const parentDirAttr = parentEl?.getAttribute?.('data-dir');
+  const enclosingDirDiv =
+    parentEl &&
+    parentEl !== root &&
+    (parentEl.tagName.toUpperCase() === 'DIV' || parentEl.tagName.toUpperCase() === 'P') &&
+    (parentDirAttr === 'rtl' || parentDirAttr === 'ltr')
+      ? parentEl
+      : null;
 
-  // Check if node is at the start of a visual line (first child or preceded immediately by BR, UL, OL)
-  const prev = node.previousSibling;
-  if (prev) {
-    if (prev.nodeType !== Node.ELEMENT_NODE) return false;
-    const prevTag = (prev as HTMLElement).tagName.toUpperCase();
-    if (prevTag !== 'BR' && prevTag !== 'UL' && prevTag !== 'OL') return false;
+  // Must be directly inside root or a single-line dirDiv (not already inside LI, CODE, or other wrapper)
+  if (parentEl !== root && !enclosingDirDiv) return false;
+
+  if (!enclosingDirDiv) {
+    // Check if node is at the start of a visual line (first child or preceded immediately by BR, UL, OL, or dirDiv)
+    const prev = node.previousSibling;
+    if (prev) {
+      if (prev.nodeType !== Node.ELEMENT_NODE) return false;
+      const prevEl = prev as HTMLElement;
+      const prevTag = prevEl.tagName.toUpperCase();
+      const isPrevDir =
+        (prevTag === 'DIV' || prevTag === 'P') &&
+        (prevEl.getAttribute('data-dir') === 'rtl' || prevEl.getAttribute('data-dir') === 'ltr');
+      if (prevTag !== 'BR' && prevTag !== 'UL' && prevTag !== 'OL' && !isPrevDir) return false;
+    }
+  } else if (node.previousSibling) {
+    return false;
   }
 
   const text = node.textContent || '';
@@ -688,12 +763,16 @@ export function tryAutoConvertListPrefix(root: HTMLElement): boolean {
   }
   if (!listType) return false;
 
+  const listDir = enclosingDirDiv ? (parentDirAttr as 'rtl' | 'ltr') : null;
   const listEl = document.createElement(listType);
-  listEl.dir = 'auto';
-  listEl.className = listType === 'ul' ? RICH_MARK_CLASSES.bulletList : RICH_MARK_CLASSES.orderedList;
+  listEl.dir = listDir || 'auto';
+  if (listDir) listEl.setAttribute('data-dir', listDir);
+  listEl.className =
+    (listType === 'ul' ? RICH_MARK_CLASSES.bulletList : RICH_MARK_CLASSES.orderedList) +
+    (listDir === 'ltr' ? ' text-left' : listDir === 'rtl' ? ' text-right' : '');
 
   const li = document.createElement('li');
-  li.dir = 'auto';
+  li.dir = listDir || 'auto';
   li.className = RICH_MARK_CLASSES.listItem;
 
   // Collect remaining inline nodes on this same line after `node`
@@ -701,8 +780,12 @@ export function tryAutoConvertListPrefix(root: HTMLElement): boolean {
   let scan: Node | null = node.nextSibling;
   while (scan) {
     if (scan.nodeType === Node.ELEMENT_NODE) {
-      const t = (scan as HTMLElement).tagName.toUpperCase();
-      if (t === 'BR' || t === 'UL' || t === 'OL') break;
+      const scanEl = scan as HTMLElement;
+      const t = scanEl.tagName.toUpperCase();
+      const isScanDir =
+        (t === 'DIV' || t === 'P') &&
+        (scanEl.getAttribute('data-dir') === 'rtl' || scanEl.getAttribute('data-dir') === 'ltr');
+      if (t === 'BR' || t === 'UL' || t === 'OL' || isScanDir) break;
     }
     const nextScan = scan.nextSibling;
     sameLineRest.push(scan);
@@ -717,7 +800,11 @@ export function tryAutoConvertListPrefix(root: HTMLElement): boolean {
   }
 
   listEl.appendChild(li);
-  root.replaceChild(listEl, node);
+  if (enclosingDirDiv) {
+    root.replaceChild(listEl, enclosingDirDiv);
+  } else {
+    root.replaceChild(listEl, node);
+  }
 
   // If followed immediately by a non-sentinel <br> and another line, drop that <br> to keep exact line count
   if (
@@ -736,14 +823,25 @@ export function tryAutoConvertListPrefix(root: HTMLElement): boolean {
     }
   }
 
-  // Merge with adjacent same-type list if present
+  // Merge with adjacent same-type list if direction matches
+  const targetDirAttr = listEl.getAttribute('data-dir') || '';
   const prevSib = listEl.previousSibling;
-  if (prevSib && prevSib.nodeType === Node.ELEMENT_NODE && (prevSib as HTMLElement).tagName.toLowerCase() === listType) {
+  if (
+    prevSib &&
+    prevSib.nodeType === Node.ELEMENT_NODE &&
+    (prevSib as HTMLElement).tagName.toLowerCase() === listType &&
+    ((prevSib as HTMLElement).getAttribute('data-dir') || '') === targetDirAttr
+  ) {
     while (listEl.firstChild) prevSib.appendChild(listEl.firstChild);
     listEl.parentNode?.removeChild(listEl);
   } else {
     const nextSib = listEl.nextSibling;
-    if (nextSib && nextSib.nodeType === Node.ELEMENT_NODE && (nextSib as HTMLElement).tagName.toLowerCase() === listType) {
+    if (
+      nextSib &&
+      nextSib.nodeType === Node.ELEMENT_NODE &&
+      (nextSib as HTMLElement).tagName.toLowerCase() === listType &&
+      ((nextSib as HTMLElement).getAttribute('data-dir') || '') === targetDirAttr
+    ) {
       while (nextSib.firstChild) listEl.appendChild(nextSib.firstChild);
       nextSib.parentNode?.removeChild(nextSib);
     }

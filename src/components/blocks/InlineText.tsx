@@ -3,6 +3,7 @@ import { MathRenderer } from '../MathRenderer';
 import {
   BULLET_LINE_RE,
   getHighlightColorConfig,
+  LINE_DIR_RE,
   ORDERED_LINE_RE,
   RICH_MARK_CLASSES,
 } from '../../lib/richText';
@@ -367,28 +368,39 @@ export const InlineText: React.FC<InlineTextProps> = ({
     const lines = text.split('\n');
     type LineChunk =
       | { kind: 'line'; line: string; lineIdx: number }
-      | { kind: 'ul'; items: Array<{ content: string; lineIdx: number }> }
-      | { kind: 'ol'; items: Array<{ content: string; lineIdx: number }> };
+      | { kind: 'dirLine'; dir: 'rtl' | 'ltr'; line: string; lineIdx: number }
+      | { kind: 'ul'; dir?: 'rtl' | 'ltr'; items: Array<{ content: string; lineIdx: number }> }
+      | { kind: 'ol'; dir?: 'rtl' | 'ltr'; items: Array<{ content: string; lineIdx: number }> };
 
     const chunks: LineChunk[] = [];
     lines.forEach((line, lineIdx) => {
+      const dirMatch = line.match(LINE_DIR_RE);
+      const lineDir = dirMatch ? (dirMatch[1].toLowerCase() as 'rtl' | 'ltr') : undefined;
+      const innerLine = dirMatch ? dirMatch[2] : line;
+
       if (renderMath) {
-        const bMatch = line.match(BULLET_LINE_RE);
+        const bMatch = innerLine.match(BULLET_LINE_RE);
         if (bMatch) {
           const last = chunks[chunks.length - 1];
-          if (last && last.kind === 'ul') last.items.push({ content: bMatch[1], lineIdx });
-          else chunks.push({ kind: 'ul', items: [{ content: bMatch[1], lineIdx }] });
+          if (last && last.kind === 'ul' && last.dir === lineDir)
+            last.items.push({ content: bMatch[1], lineIdx });
+          else chunks.push({ kind: 'ul', dir: lineDir, items: [{ content: bMatch[1], lineIdx }] });
           return;
         }
-        const oMatch = line.match(ORDERED_LINE_RE);
+        const oMatch = innerLine.match(ORDERED_LINE_RE);
         if (oMatch) {
           const last = chunks[chunks.length - 1];
-          if (last && last.kind === 'ol') last.items.push({ content: oMatch[2], lineIdx });
-          else chunks.push({ kind: 'ol', items: [{ content: oMatch[2], lineIdx }] });
+          if (last && last.kind === 'ol' && last.dir === lineDir)
+            last.items.push({ content: oMatch[2], lineIdx });
+          else chunks.push({ kind: 'ol', dir: lineDir, items: [{ content: oMatch[2], lineIdx }] });
           return;
         }
       }
-      chunks.push({ kind: 'line', line, lineIdx });
+      if (lineDir) {
+        chunks.push({ kind: 'dirLine', dir: lineDir, line: innerLine, lineIdx });
+      } else {
+        chunks.push({ kind: 'line', line, lineIdx });
+      }
     });
 
     const result: React.ReactNode[] = [];
@@ -399,15 +411,31 @@ export const InlineText: React.FC<InlineTextProps> = ({
           result.push(<br key={`br-pre-${cIdx}`} />);
         }
         const ListTag = chunk.kind;
-        const listCls = chunk.kind === 'ul' ? RICH_MARK_CLASSES.bulletList : RICH_MARK_CLASSES.orderedList;
+        const alignCls = chunk.dir === 'ltr' ? ' text-left' : chunk.dir === 'rtl' ? ' text-right' : '';
+        const listCls =
+          (chunk.kind === 'ul' ? RICH_MARK_CLASSES.bulletList : RICH_MARK_CLASSES.orderedList) + alignCls;
+        const listDir = chunk.dir || 'auto';
         result.push(
-          <ListTag key={`list-${cIdx}`} dir="auto" className={listCls}>
+          <ListTag key={`list-${cIdx}`} dir={listDir} className={listCls}>
             {chunk.items.map((item) => (
-              <li key={`li-${item.lineIdx}`} dir="auto" className={RICH_MARK_CLASSES.listItem}>
+              <li key={`li-${item.lineIdx}`} dir={listDir} className={RICH_MARK_CLASSES.listItem}>
                 {item.content ? renderLineContent(item.content, item.lineIdx) : null}
               </li>
             ))}
           </ListTag>
+        );
+      } else if (chunk.kind === 'dirLine') {
+        if (prev && prev.kind === 'line' && prev.line === '') {
+          result.push(<br key={`br-pre-${cIdx}`} />);
+        }
+        result.push(
+          <span
+            key={`dir-${chunk.lineIdx}`}
+            dir={chunk.dir}
+            className={`block w-full ${chunk.dir === 'ltr' ? 'text-left' : 'text-right'}`}
+          >
+            {chunk.line ? renderLineContent(chunk.line, chunk.lineIdx) : '\u00A0'}
+          </span>
         );
       } else {
         if (prev && prev.kind === 'line') {

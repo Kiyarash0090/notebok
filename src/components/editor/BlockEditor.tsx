@@ -4,11 +4,11 @@ import {
   Trash2,
   X,
   Check,
-  ScanText,
 } from 'lucide-react';
 import { CalloutTone, NoteAttachment, NoteBlock } from '../../types';
 import {
   CALLOUT_STYLES,
+  createBranchData,
   createTableData,
 } from '../../lib/blocks';
 import { MATH_SNIPPET_GROUPS } from '../../lib/mathSnippets';
@@ -26,10 +26,12 @@ const FAMOUS_FORMULAS = [
 ];
 
 import { MathRenderer } from '../MathRenderer';
-import { MediaFrame } from '../blocks/MediaFrame';
+import { EditableMediaBlock } from './EditableMediaBlock';
 import { TableEditor } from './TableEditor';
 import { MediaGalleryEditor } from './MediaGalleryEditor';
 import { RichInlineEditor } from './RichInlineEditor';
+import { BranchDiagram } from '../blocks/BranchDiagram';
+import { resolveMediaAttachment } from '../../lib/blocks';
 
 interface BlockEditorProps {
   block: NoteBlock;
@@ -42,7 +44,17 @@ interface BlockEditorProps {
   onAddGalleryItems: (blockId: string) => void;
   onReplaceGalleryItem: (blockId: string, index: number) => void;
   onRemoveGalleryItem: (blockId: string, index: number) => void;
+  onSplitGalleryToMedia?: (blockId: string) => void;
   onExtractImageText?: (url: string, name?: string, blockId?: string) => void;
+  onStartDragFromHandle?: (blockId: string, previewUrl: string, e: React.PointerEvent) => void;
+  onImagePointerDown?: (
+    blockId: string,
+    previewUrl: string,
+    onTapZoom: () => void,
+    e: React.PointerEvent
+  ) => void;
+  isDragging?: boolean;
+  isAloneInRow?: boolean;
   active?: boolean;
   onActivateChange?: (active: boolean) => void;
   searchQuery?: string;
@@ -68,7 +80,12 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
   onAddGalleryItems,
   onReplaceGalleryItem,
   onRemoveGalleryItem,
+  onSplitGalleryToMedia,
   onExtractImageText,
+  onStartDragFromHandle,
+  onImagePointerDown,
+  isDragging = false,
+  isAloneInRow = true,
   active = false,
   onActivateChange = () => {},
   searchQuery,
@@ -82,23 +99,8 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
 
   const attachment = React.useMemo(() => {
     if (block.type !== 'media') return undefined;
-    const found = attachments.find((a) => a.id === block.attachmentId);
-    if (found) return found;
-    if (block.text) {
-      const isAudio = block.text.startsWith('data:audio') || /\.(mp3|wav|ogg|m4a|webm|aac)(\?.*)?$/i.test(block.text);
-      const isVideo = block.text.startsWith('data:video') || /\.(mp4|webm|mov|mkv)(\?.*)?$/i.test(block.text);
-      const isImage = block.text.startsWith('data:image') || /\.(png|jpe?g|gif|webp|svg)(\?.*)?$/i.test(block.text);
-      return {
-        id: block.attachmentId || block.id,
-        name: block.caption || (isAudio ? 'ویس ضبط‌شده' : isVideo ? 'ویدیو' : isImage ? 'تصویر' : 'رسانه'),
-        type: isAudio ? 'audio' : isVideo ? 'video' : isImage ? 'image' : 'document',
-        mimeType: isAudio ? 'audio/webm' : '',
-        size: 0,
-        url: block.text,
-        createdAt: new Date().toISOString(),
-      } as NoteAttachment;
-    }
-    return undefined;
+    const attachmentMap = new Map(attachments.map((a) => [a.id, a]));
+    return resolveMediaAttachment(block, attachmentMap);
   }, [block, attachments]);
 
   const insertMathSnippet = (latex: string) => {
@@ -142,7 +144,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
               commandExecutor(block.id, 'unwrap_to_paragraph');
             } else if (block.type === 'paragraph') {
               e.preventDefault();
-              commandExecutor(block.id, 'merge_up');
+              commandExecutor(block.id, block.inRow ? 'remove_empty_inrow' : 'merge_up');
             }
           }
         }}
@@ -154,6 +156,46 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
 
   // Unified plain-text flow: zero block borders, rails, or labels
   if (block.type === 'paragraph') {
+    if (block.inRow) {
+      const isEmptyInRow = !block.text || block.text.trim() === '';
+      return (
+        <div
+          className={`group/inrow relative w-full rounded-2xl transition-colors ${
+            isEmptyInRow
+              ? 'bg-[#F5F6EE]/70 dark:bg-[#1C1C17]/55 border border-dashed border-[#D0E8B2] dark:border-[#3D522C] px-2.5 py-2'
+              : active
+              ? 'bg-[#F5F6EE]/35 dark:bg-[#1C1C17]/25 px-1.5 py-0.5'
+              : 'px-1 py-0.5'
+          }`}
+          onFocusCapture={() => onActivateChange(true)}
+          onClick={() => onActivateChange(true)}
+          onBlurCapture={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) onActivateChange(false);
+          }}
+        >
+          <div className="text-xs sm:text-sm leading-[1.9] text-[#24292F] dark:text-[#D1D5DB]">
+            {textArea('متن کنار تصویر...', 1)}
+          </div>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onDelete(block.id);
+            }}
+            className={`absolute top-1 left-1 z-10 w-5 h-5 rounded-lg bg-[#FAF9F5]/90 dark:bg-[#1C1C17]/90 border border-[#E1E4D5]/80 dark:border-[#43493E]/80 text-[#8F9285] hover:text-[#A64D3B] hover:border-[#A64D3B]/40 flex items-center justify-center transition-opacity shadow-2xs cursor-pointer ${
+              isEmptyInRow || active
+                ? 'opacity-100 pointer-events-auto'
+                : 'opacity-0 pointer-events-none sm:group-hover/inrow:opacity-100 sm:group-hover/inrow:pointer-events-auto'
+            }`}
+            title={isEmptyInRow ? 'بستن کادر متن' : 'حذف متن کنار تصویر'}
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+      );
+    }
+
     return (
       <div
         className="w-full"
@@ -497,6 +539,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
 
               <div dir="ltr">
                 <textarea
+                  data-latex-input="true"
                   ref={(el) => {
                     mathAreaRef.current = el;
                     if (el) {
@@ -542,85 +585,21 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
 
       case 'media':
         return (
-          <div className="relative space-y-1.5">
-            {attachment ? (
-              <>
-                <MediaFrame
-                  attachment={attachment}
-                  caption={block.caption}
-                  width={block.width}
-                  onZoom={attachment.type === 'image' ? onZoomImage : undefined}
-                />
-                <textarea
-                  value={block.caption || ''}
-                  placeholder="توضیح زیر تصویر یا رسانه (اختیاری)..."
-                  rows={Math.max(1, (block.caption || '').split('\n').length)}
-                  onChange={(e) => onUpdate(block.id, { caption: e.target.value })}
-                  onInput={(e) => {
-                    e.currentTarget.style.height = 'auto';
-                    e.currentTarget.style.height = `${e.currentTarget.scrollHeight}px`;
-                  }}
-                  ref={(el) => {
-                    if (el) {
-                      el.style.height = 'auto';
-                      el.style.height = `${el.scrollHeight}px`;
-                    }
-                  }}
-                  className="w-full text-center text-xs text-[#5E6258] dark:text-[#8F9285] bg-transparent outline-none border-b border-transparent focus:border-[#4A6D22]/40 pb-0.5 resize-none overflow-hidden"
-                />
-                <div
-                  className={`flex items-center justify-center gap-3 transition-opacity ${
-                    active ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
-                  } sm:group-hover/block:opacity-100 sm:group-hover/block:pointer-events-auto flex-wrap`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => onPickMedia(block.id)}
-                    className="text-[10px] font-bold text-[#4A6D22] dark:text-[#D0E8B2] hover:underline cursor-pointer"
-                  >
-                    تغییر رسانه
-                  </button>
-                  {attachment.type === 'image' && onExtractImageText && (
-                    <button
-                      type="button"
-                      onClick={() => onExtractImageText(attachment.url, attachment.name, block.id)}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#EDF5E0] dark:bg-[#232F1A] text-[10px] font-bold text-[#4A6D22] dark:text-[#D0E8B2] hover:bg-[#D0E8B2]/70 dark:hover:bg-[#324B10] transition-colors cursor-pointer"
-                      title="تبدیل این تصویر به متن با هوش مصنوعی"
-                    >
-                      <ScanText className="w-3 h-3" />
-                      استخراج متن
-                    </button>
-                  )}
-                  <span className="flex items-center gap-1.5 text-[10px] text-[#8F9285]">
-                    عرض:
-                    <input
-                      type="range"
-                      min={30}
-                      max={100}
-                      value={block.width || 100}
-                      onChange={(e) => onUpdate(block.id, { width: Number(e.target.value) })}
-                      className="w-16 h-1.5 accent-[#4A6D22] dark:accent-[#D0E8B2] cursor-pointer"
-                    />
-                    <span className="text-[10px] font-bold text-[#4A6D22] dark:text-[#D0E8B2] tabular-nums" dir="ltr">
-                      {block.width || 100}%
-                    </span>
-                  </span>
-                  {cornerDeleteBtn('حذف رسانه')}
-                </div>
-              </>
-            ) : (
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => onPickMedia(block.id)}
-                  className="w-full py-6 rounded-2xl border-2 border-dashed border-[#E1E4D5] dark:border-[#43493E] hover:border-[#4A6D22] text-xs text-[#8F9285] flex flex-col items-center gap-1.5 transition-colors cursor-pointer"
-                >
-                  <span>انتخاب تصویر یا ویدیو</span>
-                </button>
-                <div className="absolute top-2 left-2">{cornerDeleteBtn('حذف')}</div>
-              </div>
-            )}
-          </div>
+          <EditableMediaBlock
+            block={block}
+            attachment={attachment}
+            active={active}
+            isDragging={isDragging}
+            isAloneInRow={isAloneInRow}
+            onActivate={() => onActivateChange(true)}
+            onUpdate={onUpdate}
+            onDelete={onDelete}
+            onPickMedia={onPickMedia}
+            onZoomImage={onZoomImage}
+            onExtractImageText={onExtractImageText}
+            onStartDragFromHandle={onStartDragFromHandle}
+            onImagePointerDown={onImagePointerDown}
+          />
         );
 
       case 'checklist': {
@@ -736,6 +715,9 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
               onExtractImageText={
                 onExtractImageText ? (url, name) => onExtractImageText(url, name, block.id) : undefined
               }
+              onSplitToImages={
+                onSplitGalleryToMedia ? () => onSplitGalleryToMedia(block.id) : undefined
+              }
               active={active}
             />
             <div
@@ -744,6 +726,26 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
               } sm:group-hover/block:opacity-100 sm:group-hover/block:pointer-events-auto`}
             >
               {cornerDeleteBtn('حذف گالری')}
+            </div>
+          </div>
+        );
+
+      case 'branch':
+        return (
+          <div className="relative">
+            <BranchDiagram
+              data={block.branch || createBranchData('lines')}
+              editable
+              active={active}
+              searchQuery={searchQuery}
+              onChange={(nextBranch) => onUpdate(block.id, { branch: nextBranch })}
+            />
+            <div
+              className={`absolute top-2 left-2 z-10 transition-opacity ${
+                active ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+              } sm:group-hover/block:opacity-100 sm:group-hover/block:pointer-events-auto`}
+            >
+              {cornerDeleteBtn('حذف نمودار شاخه‌ای')}
             </div>
           </div>
         );

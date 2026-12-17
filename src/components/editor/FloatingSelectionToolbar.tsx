@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Bold, Code, Italic, Sigma, Strikethrough, Underline } from 'lucide-react';
 import { HIGHLIGHT_COLOR_LIST, HIGHLIGHT_COLORS, HighlightColorId } from '../../lib/richText';
+import { DirectionLtrIcon, DirectionRtlIcon } from './DirectionIcons';
 
 interface FloatingSelectionToolbarProps {
   containerRef: React.RefObject<HTMLElement | null>;
@@ -318,7 +319,7 @@ export const FloatingSelectionToolbar: React.FC<FloatingSelectionToolbarProps> =
       }}
       className="fixed z-[84] transition-[top,left] duration-150 ease-out select-none touch-manipulation max-w-[calc(100vw-24px)]"
     >
-      <div className="flex items-center gap-0.5 sm:gap-1 px-1.5 py-1 rounded-2xl bg-[#FAF9F5]/95 dark:bg-[#1C1C17]/95 backdrop-blur-md border border-[#E1E4D5] dark:border-[#43493E] shadow-xl anim-scale-in">
+      <div className="flex flex-wrap items-center justify-center gap-0.5 sm:gap-1 px-1.5 py-1 rounded-2xl bg-[#FAF9F5]/95 dark:bg-[#1C1C17]/95 backdrop-blur-md border border-[#E1E4D5] dark:border-[#43493E] shadow-xl anim-scale-in">
         {/* 4 soft highlight color dots */}
         <div className="flex items-center gap-1 px-1">
           {HIGHLIGHT_COLOR_LIST.map((colorId) => {
@@ -365,6 +366,36 @@ export const FloatingSelectionToolbar: React.FC<FloatingSelectionToolbarProps> =
             </button>
           );
         })}
+
+        <div className="w-px h-4 bg-[#E1E4D5] dark:bg-[#43493E] mx-0.5 shrink-0" />
+
+        {/* Paragraph direction / alignment buttons (RTL / LTR) */}
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => handleToolbarCommand('dir:rtl')}
+          title="راست‌چین / جهت راست‌به‌چپ (RTL)"
+          className={`w-7 h-7 sm:w-7.5 sm:h-7.5 rounded-xl flex items-center justify-center transition-all active:scale-90 touch-manipulation ${
+            activeMarks.has('dir:rtl')
+              ? 'bg-[#D0E8B2] dark:bg-[#324B10] text-[#1A3700] dark:text-[#D0E8B2] shadow-2xs'
+              : 'text-[#3F4A35] dark:text-[#BCC2B2] hover:bg-[#D0E8B2]/70 dark:hover:bg-[#324B10]/70 hover:text-[#1A3700] dark:hover:text-[#D0E8B2]'
+          }`}
+        >
+          <DirectionRtlIcon className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => handleToolbarCommand('dir:ltr')}
+          title="چپ‌چین / جهت چپ‌به‌راست (LTR)"
+          className={`w-7 h-7 sm:w-7.5 sm:h-7.5 rounded-xl flex items-center justify-center transition-all active:scale-90 touch-manipulation ${
+            activeMarks.has('dir:ltr')
+              ? 'bg-[#D0E8B2] dark:bg-[#324B10] text-[#1A3700] dark:text-[#D0E8B2] shadow-2xs'
+              : 'text-[#3F4A35] dark:text-[#BCC2B2] hover:bg-[#D0E8B2]/70 dark:hover:bg-[#324B10]/70 hover:text-[#1A3700] dark:hover:text-[#D0E8B2]'
+          }`}
+        >
+          <DirectionLtrIcon className="w-3.5 h-3.5" />
+        </button>
       </div>
     </div>
   );

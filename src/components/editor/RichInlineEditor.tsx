@@ -263,6 +263,22 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
     emitChange(el);
   };
 
+  const findClosestDirDiv = (node: Node | null, root: HTMLElement): HTMLElement | null => {
+    let cur: Node | null = node;
+    while (cur && cur !== root) {
+      if (cur.nodeType === Node.ELEMENT_NODE) {
+        const el = cur as HTMLElement;
+        const t = el.tagName.toUpperCase();
+        const d = el.getAttribute('data-dir');
+        if ((t === 'DIV' || t === 'P') && (d === 'rtl' || d === 'ltr')) {
+          return el;
+        }
+      }
+      cur = cur.parentNode;
+    }
+    return null;
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     onKeyDown?.(e);
     if (e.defaultPrevented) return;
@@ -284,6 +300,49 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
           if (beforeText === '' && !hasLatexBefore) {
             e.preventDefault();
             unwrapListItemToPlainLine(li, el, sel);
+            return;
+          }
+        }
+
+        const dirDiv = findClosestDirDiv(range.startContainer, el);
+        if (dirDiv) {
+          const divEmpty =
+            (dirDiv.textContent || '').replace(/\u200B/g, '') === '' &&
+            !dirDiv.querySelector('[data-latex]');
+          if (divEmpty) {
+            e.preventDefault();
+            const zwsp = document.createTextNode('\u200B');
+            const frag = document.createDocumentFragment();
+            const prevSib = dirDiv.previousSibling;
+            const nextSib = dirDiv.nextSibling;
+            const prevIsInline =
+              prevSib &&
+              !(
+                prevSib.nodeType === Node.ELEMENT_NODE &&
+                ['BR', 'UL', 'OL', 'DIV', 'P'].includes((prevSib as HTMLElement).tagName.toUpperCase())
+              );
+            if (prevIsInline) frag.appendChild(document.createElement('br'));
+            frag.appendChild(zwsp);
+            if (
+              nextSib &&
+              !(
+                nextSib.nodeType === Node.ELEMENT_NODE &&
+                ['BR', 'UL', 'OL', 'DIV', 'P'].includes((nextSib as HTMLElement).tagName.toUpperCase())
+              )
+            ) {
+              frag.appendChild(document.createElement('br'));
+            } else if (!nextSib) {
+              const sentinel = document.createElement('br');
+              sentinel.setAttribute('data-sentinel', 'true');
+              frag.appendChild(sentinel);
+            }
+            dirDiv.parentNode?.replaceChild(frag, dirDiv);
+            const r = document.createRange();
+            r.setStart(zwsp, 1);
+            r.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(r);
+            emitChange(el);
             return;
           }
         }
@@ -322,8 +381,9 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
         afterRange.setEnd(activeLi, activeLi.childNodes.length);
         const afterFrag = afterRange.extractContents();
 
+        const parentListDir = activeLi.parentElement?.getAttribute('data-dir');
         const newLi = document.createElement('li');
-        newLi.dir = 'auto';
+        newLi.dir = parentListDir === 'rtl' || parentListDir === 'ltr' ? parentListDir : 'auto';
         newLi.className = RICH_MARK_CLASSES.listItem;
         newLi.appendChild(afterFrag);
 
@@ -345,6 +405,48 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
 
         const nextRange = document.createRange();
         nextRange.setStart(newLi, 0);
+        nextRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+
+        emitChange(el);
+        return;
+      }
+
+      const activeDirDiv = findClosestDirDiv(range.startContainer, el);
+      if (activeDirDiv) {
+        const lineDir = activeDirDiv.getAttribute('data-dir') as 'rtl' | 'ltr';
+        const afterRange = document.createRange();
+        afterRange.setStart(range.startContainer, range.startOffset);
+        afterRange.setEnd(activeDirDiv, activeDirDiv.childNodes.length);
+        const afterFrag = afterRange.extractContents();
+
+        const newDiv = document.createElement('div');
+        newDiv.setAttribute('data-dir', lineDir);
+        newDiv.dir = lineDir;
+        newDiv.className = lineDir === 'ltr' ? 'text-left' : 'text-right';
+        newDiv.appendChild(afterFrag);
+
+        const newHasContent =
+          (newDiv.textContent || '').replace(/\u200B/g, '') !== '' ||
+          Boolean(newDiv.querySelector('[data-latex]'));
+        if (!newHasContent) {
+          newDiv.innerHTML = '';
+          newDiv.appendChild(document.createElement('br'));
+        }
+
+        const oldHasContent =
+          (activeDirDiv.textContent || '').replace(/\u200B/g, '') !== '' ||
+          Boolean(activeDirDiv.querySelector('[data-latex]'));
+        if (!oldHasContent) {
+          activeDirDiv.innerHTML = '';
+          activeDirDiv.appendChild(document.createElement('br'));
+        }
+
+        activeDirDiv.parentNode?.insertBefore(newDiv, activeDirDiv.nextSibling);
+
+        const nextRange = document.createRange();
+        nextRange.setStart(newDiv, 0);
         nextRange.collapse(true);
         sel.removeAllRanges();
         sel.addRange(nextRange);
@@ -560,6 +662,7 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
 
             <input
               type="text"
+              data-latex-input="true"
               dir="ltr"
               autoFocus
               value={editingMathChip.inner}

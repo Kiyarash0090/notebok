@@ -25,6 +25,7 @@ interface MediaFrameProps {
   onZoom?: (url: string) => void;
   compact?: boolean;
   editable?: boolean;
+  fillContainer?: boolean;
 }
 
 const formatSize = (bytes: number) => {
@@ -91,6 +92,7 @@ export const MediaFrame: React.FC<MediaFrameProps> = ({
   width = 100,
   onZoom,
   compact = false,
+  fillContainer = false,
 }) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const audioRef = React.useRef<HTMLAudioElement | null>(null);
@@ -127,16 +129,28 @@ export const MediaFrame: React.FC<MediaFrameProps> = ({
           <img
             src={displayUrl}
             alt={caption || attachment.name}
-            className={`w-full h-auto block ${
+            onClick={
+              onZoom && !compact
+                ? (e) => {
+                    e.stopPropagation();
+                    onZoom(displayUrl);
+                  }
+                : undefined
+            }
+            className={`w-full h-auto block select-none ${
               compact ? 'max-h-44 object-cover object-center' : ''
-            }`}
+            } ${onZoom && !compact ? 'cursor-zoom-in' : ''}`}
             loading="lazy"
+            draggable={false}
           />
           {onZoom && (
             <button
               type="button"
-              onClick={() => onZoom(displayUrl)}
-              className="absolute top-2 left-2 p-1.5 rounded-xl bg-black/50 text-white opacity-0 group-hover/media:opacity-100 focus-visible:opacity-100 transition-opacity"
+              onClick={(e) => {
+                e.stopPropagation();
+                onZoom(displayUrl);
+              }}
+              className="absolute top-2 left-2 p-1.5 rounded-xl bg-black/55 hover:bg-black/75 text-white opacity-85 sm:opacity-0 sm:group-hover/media:opacity-100 focus-visible:opacity-100 transition-opacity backdrop-blur-xs cursor-pointer"
               title="نمایش در اندازه کامل"
             >
               <Maximize2 className="w-3.5 h-3.5" />
@@ -249,8 +263,8 @@ export const MediaFrame: React.FC<MediaFrameProps> = ({
 
   return (
     <figure
-      className={compact ? 'my-0.5 mx-auto' : 'my-1 mx-auto'}
-      style={{ width: `${Math.min(100, Math.max(20, width))}%` }}
+      className={fillContainer ? 'w-full my-0' : compact ? 'my-0.5 mx-auto' : 'my-1 mx-auto'}
+      style={fillContainer ? undefined : { width: `${Math.min(100, Math.max(15, width))}%` }}
     >
       {body()}
       {caption && caption.trim() !== '' ? (

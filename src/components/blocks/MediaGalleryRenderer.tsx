@@ -25,7 +25,17 @@ export const MediaGalleryRenderer: React.FC<MediaGalleryRendererProps> = ({ gall
             <img
               src={att.url}
               alt={item.caption || att.name}
-              className="max-w-full max-h-full object-contain mx-auto block select-none"
+              onClick={
+                onZoom
+                  ? (e) => {
+                      e.stopPropagation();
+                      onZoom(att.url);
+                    }
+                  : undefined
+              }
+              className={`max-w-full max-h-full object-contain mx-auto block select-none ${
+                onZoom ? 'cursor-zoom-in' : ''
+              }`}
             />
             {onZoom && (
               <button

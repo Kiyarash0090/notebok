@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   ArrowRight,
   Check,
   ChevronDown,
@@ -13,13 +16,17 @@ import {
   Link2,
   Loader2,
   LucideIcon,
+  Maximize2,
   MoreHorizontal,
   Music,
   Palette,
+  PenLine,
   Pin,
   Plus,
   Printer,
+  RefreshCw,
   Save,
+  ScanText,
   Search,
   Star,
   Trash2,
@@ -29,10 +36,16 @@ import {
 import { Category, ImportanceLevel, Note, NoteAttachment, NoteBlock, NoteRevision } from '../../types';
 import {
   blocksToPlainText,
+  BranchPresetKind,
   countBlockWords,
   createBlock,
+  createBranchData,
   ensureEditableBlocks,
+  groupBlocksForRender,
+  isImageMediaBlock,
   pruneEmptyBlocks,
+  resolveMediaAttachment,
+  sanitizeInRowBlocks,
   unifyParagraphBlocks,
 } from '../../lib/blocks';
 import { BatchUploadProgress, isHeicFile, pickMediaFiles, uploadMediaFiles } from '../../lib/media';
@@ -40,10 +53,20 @@ import { UploadProgressBar } from '../UploadProgressBar';
 import { applyMark } from '../../lib/marks';
 import { editorHtmlToMarkdown, getActiveMarksAtSelection, HighlightColorId } from '../../lib/richText';
 import { blockMatchesQuery } from '../blocks/BlockRenderer';
+import { ImageLightbox } from '../blocks/ImageLightbox';
 import { BlockEditor } from './BlockEditor';
 import { EditorToolbar } from './EditorToolbar';
 import { FloatingSelectionToolbar } from './FloatingSelectionToolbar';
 import { ImageToTextModal } from './ImageToTextModal';
+import { NoteSymbolKeyboard } from './NoteSymbolKeyboard';
+import { useImageDragDrop } from './useImageDragDrop';
+import { NoteSymbol } from '../../lib/symbols';
+import {
+  backspaceInTarget,
+  EditableTarget,
+  insertTextIntoTarget,
+  newlineInTarget,
+} from '../../lib/symbolInsert';
 import { api } from '../../services/api';
 import { getFlattenedCategoryTree, getCategoryPathString } from '../../lib/categoryUtils';
 import { useBackButton } from '../../lib/useBackButton';
@@ -301,11 +324,13 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [tagInput, setTagInput] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
+  const [symbolKeyboardOpen, setSymbolKeyboardOpen] = useState(false);
 
   // Mobile Back Button handlers for editor sub-modals & panels
   useBackButton(!!activePanel, () => setActivePanel(null), 'editor-active-panel');
   useBackButton(importOpen, () => setImportOpen(false), 'editor-import-open');
   useBackButton(menuOpen, () => setMenuOpen(false), 'editor-menu-open');
+  useBackButton(symbolKeyboardOpen, () => setSymbolKeyboardOpen(false), 'editor-symbol-keyboard');
   useBackButton(!!zoomedImage, () => setZoomedImage(null), 'editor-zoom-image');
   useBackButton(
     isSearchOpen,
@@ -321,8 +346,11 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const lastFocusedBlockIdRef = useRef<string | null>(null);
   const selectionAnchorRef = useRef<CursorSplitAnchor | null>(null);
   const pendingInsertRef = useRef<{ anchor: CursorSplitAnchor | null; blockId: string | null } | null>(null);
+  const lastEditableTargetRef = useRef<EditableTarget | null>(null);
   const blocksRef = useRef<NoteBlock[]>(blocks);
   blocksRef.current = blocks;
+  const attachmentsRef = useRef<NoteAttachment[]>(attachments);
+  attachmentsRef.current = attachments;
 
   useEffect(() => {
     if (activeBlockId) lastFocusedBlockIdRef.current = activeBlockId;
@@ -368,7 +396,36 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   }, []);
 
   useEffect(() => {
+    const syncEditableTarget = () => {
+      const el = document.activeElement as HTMLElement | null;
+      if (!el) return;
+      if (el.closest('[data-symbol-keyboard="true"]')) return;
+      if (el === searchInputRef.current) return;
+
+      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+        if (el.type === 'checkbox' || el.type === 'range' || el.type === 'file') return;
+        lastEditableTargetRef.current = {
+          kind: 'input',
+          el,
+          start: el.selectionStart ?? undefined,
+          end: el.selectionEnd ?? undefined,
+        };
+        return;
+      }
+
+      const richRoot = el.closest?.('[data-rich-editor="true"]') as HTMLElement | null;
+      if (richRoot) {
+        const sel = window.getSelection();
+        const range =
+          sel && sel.rangeCount > 0 && richRoot.contains(sel.getRangeAt(0).startContainer)
+            ? sel.getRangeAt(0).cloneRange()
+            : null;
+        lastEditableTargetRef.current = { kind: 'rich', el: richRoot, range };
+      }
+    };
+
     const onFocusIn = () => {
+      syncEditableTarget();
       const el = document.activeElement as HTMLElement | null;
       const holder = el?.closest?.('[data-block-id]') as HTMLElement | null;
       if (holder && blocksContainerRef.current?.contains(holder)) {
@@ -381,7 +438,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         }
       }
     };
-    const onSelectionChange = () => captureRichSelection();
+    const onSelectionChange = () => {
+      syncEditableTarget();
+      captureRichSelection();
+    };
     document.addEventListener('focusin', onFocusIn, true);
     document.addEventListener('selectionchange', onSelectionChange);
     return () => {
@@ -520,6 +580,19 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftKey = noteId ?? 'new-note';
 
+  const { dragState, startDragFromHandle, handleImagePointerDown } = useImageDragDrop({
+    blocksContainerRef,
+    scrollContainerRef: containerRef,
+    blocksRef,
+    attachmentsRef,
+    onApplyDrop: (nextBlocks, movedBlockId) => {
+      flushTypingBurst();
+      setBlocks(nextBlocks);
+      setActiveBlockId(movedBlockId);
+      lastActiveBlockIdRef.current = movedBlockId;
+    },
+  });
+
   // Session & concurrency guards so an in-flight save/fetch from a previously
   // opened note can never overwrite the currently active note's ID or state.
   const sessionIdRef = useRef(0);
@@ -623,6 +696,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       setImageToTextOpen(false);
       setImageToTextSource(null);
       setMenuOpen(false);
+      setSymbolKeyboardOpen(false);
       setIsSearchOpen(false);
       setSearchQuery('');
       setFilterMatchesOnly(false);
@@ -630,6 +704,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       selectionAnchorRef.current = null;
       pendingInsertRef.current = null;
       lastActiveBlockIdRef.current = null;
+      lastEditableTargetRef.current = null;
       return;
     }
 
@@ -804,6 +879,25 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     return blocks;
   }, [blocks, matchingBlocks, filterMatchesOnly, searchQuery]);
 
+  const displayedGroups = useMemo(
+    () => groupBlocksForRender(displayedBlocks, attachments),
+    [displayedBlocks, attachments]
+  );
+
+  const activeImageInfo = useMemo(() => {
+    if (!activeBlockId) return null;
+    const block = blocks.find((b) => b.id === activeBlockId);
+    if (!block || block.type !== 'media') return null;
+    const map = new Map(attachments.map((a) => [a.id, a]));
+    if (!isImageMediaBlock(block, map)) return null;
+    const attachment = resolveMediaAttachment(block, map);
+    if (!attachment) return null;
+    const groups = groupBlocksForRender(blocks, attachments);
+    const row = groups.find((g) => g.kind === 'mediaRow' && g.blocks.some((b) => b.id === block.id));
+    const rowSize = row && row.kind === 'mediaRow' ? row.blocks.length : 1;
+    return { block, attachment, rowSize };
+  }, [activeBlockId, blocks, attachments]);
+
   // Build the payload from current blocks, dropping empty placeholders & transient pending uploads
   const payload = useMemo<Partial<Note>>(() => {
     const persistedAttachments = attachments
@@ -846,7 +940,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         b.attachmentId ||
         (b.items && b.items.length > 0) ||
         (b.table?.cells && b.table.cells.some((c) => c.text.trim() !== '')) ||
-        (b.gallery?.items && b.gallery.items.length > 0)
+        (b.gallery?.items && b.gallery.items.length > 0) ||
+        Boolean(b.branch?.root)
     );
 
   // Revision history only exists once the note has been persisted
@@ -1002,11 +1097,118 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const runMark = useCallback(
     (mark: string) => {
       flushTypingBurst();
+      const el = document.activeElement;
+      const inRich =
+        el instanceof HTMLElement && Boolean(el.closest('[data-rich-editor="true"]'));
+      if (!inRich && !(el instanceof HTMLTextAreaElement)) {
+        const targetBlock =
+          blocksRef.current.find(
+            (b) =>
+              b.id === lastActiveBlockIdRef.current &&
+              ['paragraph', 'heading', 'quote', 'callout'].includes(b.type)
+          ) ||
+          blocksRef.current.find((b) =>
+            ['paragraph', 'heading', 'quote', 'callout'].includes(b.type)
+          );
+        if (targetBlock) {
+          const richEl = document.querySelector<HTMLElement>(
+            `#editor-block-${targetBlock.id} [data-rich-editor="true"]`
+          );
+          if (richEl) {
+            richEl.focus({ preventScroll: true });
+            const sel = window.getSelection();
+            if (sel) {
+              const range = document.createRange();
+              range.selectNodeContents(richEl);
+              range.collapse(false);
+              sel.removeAllRanges();
+              sel.addRange(range);
+            }
+          }
+        }
+      }
       const result = applyMark(mark);
       if (result?.id) updateBlock(result.id, { text: result.text });
     },
     [updateBlock, flushTypingBurst]
   );
+
+  const resolveEditableTarget = useCallback((): EditableTarget | null => {
+    const active = document.activeElement as HTMLElement | null;
+    if (
+      active &&
+      !active.closest('[data-symbol-keyboard="true"]') &&
+      active !== searchInputRef.current
+    ) {
+      if (
+        (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) &&
+        !['checkbox', 'range', 'file'].includes(active.type)
+      ) {
+        return {
+          kind: 'input',
+          el: active,
+          start: active.selectionStart ?? undefined,
+          end: active.selectionEnd ?? undefined,
+        };
+      }
+      const richRoot = active.closest?.('[data-rich-editor="true"]') as HTMLElement | null;
+      if (richRoot) {
+        const sel = window.getSelection();
+        const range =
+          sel && sel.rangeCount > 0 && richRoot.contains(sel.getRangeAt(0).startContainer)
+            ? sel.getRangeAt(0).cloneRange()
+            : null;
+        return { kind: 'rich', el: richRoot, range };
+      }
+    }
+
+    const saved = lastEditableTargetRef.current;
+    if (saved && saved.el.isConnected) {
+      return saved;
+    }
+
+    const fallbackBlock =
+      blocksRef.current.find(
+        (b) =>
+          b.id === lastActiveBlockIdRef.current &&
+          ['paragraph', 'heading', 'quote', 'callout'].includes(b.type)
+      ) || blocksRef.current.find((b) => b.type === 'paragraph');
+
+    if (fallbackBlock) {
+      const richEl = document.querySelector<HTMLElement>(
+        `#editor-block-${fallbackBlock.id} [data-rich-editor="true"]`
+      );
+      if (richEl) return { kind: 'rich', el: richEl, range: null };
+    }
+    return null;
+  }, []);
+
+  const handleInsertSymbol = useCallback(
+    (symbol: NoteSymbol) => {
+      const target = resolveEditableTarget();
+      if (!target) return;
+      insertTextIntoTarget(target, symbol.char, symbol.latex);
+    },
+    [resolveEditableTarget]
+  );
+
+  const handleKeyboardSpace = useCallback(() => {
+    const target = resolveEditableTarget();
+    if (!target) return;
+    insertTextIntoTarget(target, ' ');
+  }, [resolveEditableTarget]);
+
+  const handleKeyboardNewline = useCallback(() => {
+    const target = resolveEditableTarget();
+    if (!target) return;
+    newlineInTarget(target);
+  }, [resolveEditableTarget]);
+
+  const handleKeyboardBackspace = useCallback(() => {
+    const target = resolveEditableTarget();
+    if (!target) return;
+    backspaceInTarget(target);
+  }, [resolveEditableTarget]);
 
   const handleSelectHighlightColor = useCallback(
     (cid: HighlightColorId) => {
@@ -1126,12 +1328,16 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         e.preventDefault();
         runMark('italic');
       } else if (e.key === 'Escape') {
-        onClose();
+        if (symbolKeyboardOpen) {
+          setSymbolKeyboardOpen(false);
+        } else {
+          onClose();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, handleSave, handleExportPdf, onClose, runMark, handleUndo, handleRedo]);
+  }, [isOpen, handleSave, handleExportPdf, onClose, runMark, handleUndo, handleRedo, symbolKeyboardOpen]);
 
   const focusBlockTarget = useCallback((blockId: string, caretAtStart = false) => {
     requestAnimationFrame(() => {
@@ -1163,7 +1369,22 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       if (target?.type === 'mediaGallery') {
         (target.gallery?.items || []).forEach((it) => pendingOrphanRef.current.push(it.attachmentId));
       }
-      setBlocks((prev) => unifyParagraphBlocks(prev.filter((b) => b.id !== bid)));
+      setBlocks((prev) => {
+        const filtered = prev.filter((b) => b.id !== bid);
+        const sanitized = sanitizeInRowBlocks(filtered, attachmentsRef.current);
+        const cleaned =
+          target?.type === 'media' && sanitized.length > 1
+            ? sanitized.filter(
+                (b) =>
+                  !(
+                    b.type === 'paragraph' &&
+                    b.text.trim() === '' &&
+                    prev.find((orig) => orig.id === b.id)?.inRow
+                  )
+              )
+            : sanitized;
+        return unifyParagraphBlocks(cleaned);
+      });
       selectionAnchorRef.current = null;
     },
     []
@@ -1205,6 +1426,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           if (cleanBefore !== '') {
             replacement.push({ ...prev[anchorIdx], text: cleanBefore });
           }
+          if (prev[anchorIdx].inRow && newBlocks[0] && !newBlocks[0].inRow) {
+            newBlocks[0] = { ...newBlocks[0], newRow: true };
+          }
           replacement.push(...newBlocks);
           if (cleanAfter !== '') {
             afterParagraphCandidate = createBlock('paragraph', { text: cleanAfter });
@@ -1221,6 +1445,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             const fIdx = fallbackId ? prev.findIndex((b) => b.id === fallbackId) : -1;
             next = [...prev];
             if (fIdx !== -1) {
+              if (prev[fIdx]?.inRow && newBlocks[0] && !newBlocks[0].inRow) {
+                newBlocks[0] = { ...newBlocks[0], newRow: true };
+              }
               next.splice(fIdx + 1, 0, ...newBlocks);
             } else {
               next.push(...newBlocks);
@@ -1323,6 +1550,15 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       insertBlocksAtAnchor([newBlock], { atEnd: opts?.atEnd, focusMode });
     },
     [focusBlockTarget, insertBlocksAtAnchor]
+  );
+
+  const handleInsertBranchPreset = useCallback(
+    (preset: BranchPresetKind) => {
+      flushTypingBurst();
+      const newBlock = createBlock('branch', { branch: createBranchData(preset) });
+      insertBlocksAtAnchor([newBlock], { focusMode: 'new' });
+    },
+    [flushTypingBurst, insertBlocksAtAnchor]
   );
 
   // Import pasted text as unified text right at the saved cursor position
@@ -1456,6 +1692,25 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         return;
       }
 
+      if (command === 'remove_empty_inrow') {
+        const filtered = prev.filter((b) => b.id !== bid);
+        const sanitized = sanitizeInRowBlocks(filtered, attachmentsRef.current);
+        const unified = unifyParagraphBlocks(sanitized);
+        setBlocks(unified);
+        selectionAnchorRef.current = null;
+        const neighbor = unified[Math.max(0, idx - 1)] || unified[0];
+        if (neighbor) {
+          setActiveBlockId(neighbor.id);
+          lastActiveBlockIdRef.current = neighbor.id;
+          if (neighbor.type !== 'media') {
+            focusBlockTarget(neighbor.id, false);
+          }
+        } else {
+          setActiveBlockId(null);
+        }
+        return;
+      }
+
       if (command === 'merge_up') {
         if (idx <= 0) return;
         const above = prev[idx - 1];
@@ -1487,7 +1742,71 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     [focusBlockTarget]
   );
 
-  // Unified toolbar action: pick files and insert immediately with optimistic preview
+  const handleAddSideText = useCallback(
+    (
+      imageBlockId: string,
+      side: 'right' | 'left',
+      opts?: { insertAtEndOfRow?: boolean }
+    ) => {
+      flushTypingBurst();
+      const cur = blocksRef.current;
+      const imgIdx = cur.findIndex((b) => b.id === imageBlockId);
+      if (imgIdx === -1) return;
+
+      const groups = groupBlocksForRender(cur, attachmentsRef.current);
+      const row = groups.find(
+        (g) => g.kind === 'mediaRow' && g.blocks.some((b) => b.id === imageBlockId)
+      );
+      const rowBlocks = row && row.kind === 'mediaRow' ? row.blocks : [cur[imgIdx]];
+
+      // When invoked from the floating image bar, focus existing adjacent side text if present
+      if (!opts?.insertAtEndOfRow && rowBlocks.length > 1) {
+        const existingText = rowBlocks.find((b) => b.id !== imageBlockId && b.inRow);
+        if (existingText) {
+          setActiveBlockId(existingText.id);
+          lastActiveBlockIdRef.current = existingText.id;
+          focusBlockTarget(existingText.id, false);
+          return;
+        }
+      }
+
+      const newPara = createBlock('paragraph', { inRow: true });
+      const next = cur.map((b) => ({ ...b }));
+      const target = next[imgIdx];
+
+      if ((target.width || 100) > 78) {
+        target.width = 52;
+        if (!target.align || target.align === 'center') {
+          target.align = side === 'right' ? 'end' : 'start';
+        }
+      }
+
+      let insertIdx = side === 'right' ? imgIdx : imgIdx + 1;
+      if (opts?.insertAtEndOfRow) {
+        const lastInRow = rowBlocks[rowBlocks.length - 1];
+        const lastIdx = next.findIndex((b) => b.id === lastInRow.id);
+        if (lastIdx !== -1) insertIdx = lastIdx + 1;
+      }
+
+      if (insertIdx === imgIdx && target.newRow) {
+        newPara.newRow = true;
+        target.newRow = undefined;
+      }
+
+      next.splice(insertIdx, 0, newPara);
+      const unified = unifyParagraphBlocks(next);
+      setBlocks(unified);
+      selectionAnchorRef.current = null;
+      setActiveBlockId(newPara.id);
+      lastActiveBlockIdRef.current = newPara.id;
+      focusBlockTarget(newPara.id, true);
+    },
+    [flushTypingBurst, focusBlockTarget]
+  );
+
+  // Unified toolbar action: pick files and insert immediately with optimistic preview.
+  // Images are inserted as individual resizable/draggable media blocks (and auto-sized
+  // side-by-side when picking multiple images or inserting next to a shrunk image).
   const handleAddMedia = useCallback(async () => {
     const anchorSnap = selectionAnchorRef.current;
     const blockSnap = lastActiveBlockIdRef.current;
@@ -1499,10 +1818,30 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     const completedPendingIds = new Set<string>();
 
     setAttachments((prev) => [...prev, ...pendingItems.map((p) => p.attachment)]);
-    const created = createBlock('mediaGallery', {
-      gallery: { items: pendingItems.map((p) => ({ attachmentId: p.attachment.id })) },
-    });
-    insertBlocksAtAnchor([created], {
+
+    const isImgItem = (att: NoteAttachment) =>
+      att.type === 'image' || (att.type === 'document' && isHeicFile(att));
+    const imageCount = pendingItems.filter((p) => isImgItem(p.attachment)).length;
+
+    let defaultImgWidth = 100;
+    if (imageCount === 1 && pendingItems.length === 1 && !anchorSnap && blockSnap) {
+      const prevBlock = blocksRef.current.find((b) => b.id === blockSnap);
+      const attMap = new Map(attachmentsRef.current.map((a) => [a.id, a]));
+      if (prevBlock && isImageMediaBlock(prevBlock, attMap) && (prevBlock.width || 100) <= 75) {
+        defaultImgWidth = Math.max(25, Math.min(50, 98 - (prevBlock.width || 100)));
+      }
+    } else if (imageCount >= 2) {
+      defaultImgWidth = imageCount === 2 ? 48 : imageCount === 3 ? 32 : 48;
+    }
+
+    const createdBlocks = pendingItems.map((p) =>
+      createBlock('media', {
+        attachmentId: p.attachment.id,
+        width: isImgItem(p.attachment) ? defaultImgWidth : 100,
+      })
+    );
+
+    insertBlocksAtAnchor(createdBlocks, {
       anchor: anchorSnap,
       fallbackBlockId: blockSnap,
       focusMode: 'after',
@@ -1765,6 +2104,43 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       )
     );
   }, []);
+
+  // Split a legacy mediaGallery block into individual resizable/draggable media blocks
+  const handleSplitGalleryToMedia = useCallback((bid: string) => {
+    flushTypingBurst();
+    const target = blocksRef.current.find((b) => b.id === bid);
+    const items = target?.gallery?.items || [];
+    if (!target || items.length === 0) return;
+
+    const attMap = new Map(attachmentsRef.current.map((a) => [a.id, a]));
+    const imgCount = items.filter((it) => {
+      const att = attMap.get(it.attachmentId);
+      return att && (att.type === 'image' || isHeicFile(att));
+    }).length;
+    const width = imgCount === 2 ? 48 : imgCount === 3 ? 32 : imgCount >= 4 ? 48 : 100;
+
+    const replacement = items.map((it) => {
+      const att = attMap.get(it.attachmentId);
+      const isImg = att && (att.type === 'image' || isHeicFile(att));
+      return createBlock('media', {
+        attachmentId: it.attachmentId,
+        caption: it.caption || '',
+        width: isImg ? width : 100,
+      });
+    });
+
+    setBlocks((prev) => {
+      const idx = prev.findIndex((b) => b.id === bid);
+      if (idx === -1) return prev;
+      const next = [...prev];
+      next.splice(idx, 1, ...replacement);
+      return unifyParagraphBlocks(next);
+    });
+    if (replacement[0]) {
+      setActiveBlockId(replacement[0].id);
+      lastActiveBlockIdRef.current = replacement[0].id;
+    }
+  }, [flushTypingBurst]);
 
   const addTag = () => {
     const t = tagInput.trim();
@@ -2218,6 +2594,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                 setImageToTextSource(null);
                 setImageToTextOpen(true);
               }}
+              symbolKeyboardOpen={symbolKeyboardOpen}
+              onToggleSymbolKeyboard={() => setSymbolKeyboardOpen((prev) => !prev)}
               activeMarks={activeMarks}
               highlightColor={highlightColor}
               onSelectHighlightColor={handleSelectHighlightColor}
@@ -2345,11 +2723,161 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             )}
 
             <div ref={blocksContainerRef} className="space-y-2.5 pb-12">
-              {displayedBlocks.map((block, idx) => {
+              {displayedGroups.map((group) => {
+                if (group.kind === 'mediaRow') {
+                  const rowBlocks = group.blocks;
+                  const attMap = new Map(attachments.map((a) => [a.id, a]));
+                  const isSingleImageRow =
+                    rowBlocks.length === 1 && isImageMediaBlock(rowBlocks[0], attMap);
+                  const singleImg = isSingleImageRow ? rowBlocks[0] : null;
+                  const singlePct = singleImg
+                    ? Math.min(100, Math.max(15, singleImg.width || 100))
+                    : 100;
+                  const singleImgAlign = singleImg?.align || 'center';
+
+                  const singleAlign = isSingleImageRow
+                    ? singleImgAlign === 'start'
+                      ? 'justify-start'
+                      : singleImgAlign === 'end'
+                      ? 'justify-end'
+                      : 'justify-center'
+                    : 'justify-center';
+
+                  const hasTextInRow = rowBlocks.some((b) => !isImageMediaBlock(b, attMap));
+                  const totalImgPct = rowBlocks
+                    .filter((b) => isImageMediaBlock(b, attMap))
+                    .reduce((sum, b) => sum + Math.min(100, Math.max(15, b.width || 100)), 0);
+                  const rowHasActiveBlock = rowBlocks.some((b) => b.id === activeBlockId);
+
+                  const showRightSlot =
+                    !filterMatchesOnly &&
+                    isSingleImageRow &&
+                    ((singleImgAlign === 'end' && singlePct <= 82) ||
+                      (singleImgAlign === 'center' && singlePct <= 72));
+                  const showLeftSlot =
+                    !filterMatchesOnly &&
+                    ((isSingleImageRow &&
+                      ((singleImgAlign === 'start' && singlePct <= 82) ||
+                        (singleImgAlign === 'center' && singlePct <= 72))) ||
+                      (!isSingleImageRow && !hasTextInRow && totalImgPct <= 78));
+
+                  const renderEmptySideSlot = (
+                    side: 'right' | 'left',
+                    targetImgId: string,
+                    insertAtEnd = false
+                  ) => (
+                    <div
+                      key={`side-slot-${side}-${targetImgId}`}
+                      className={`flex-1 ${
+                        isSingleImageRow && singleImgAlign === 'center'
+                          ? 'min-w-[78px] sm:min-w-[110px]'
+                          : 'min-w-[110px] sm:min-w-[140px]'
+                      } px-1.5 box-border self-stretch flex`}
+                    >
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleAddSideText(
+                            targetImgId,
+                            side,
+                            insertAtEnd ? { insertAtEndOfRow: true } : undefined
+                          );
+                        }}
+                        className={`group/slot w-full min-h-[72px] rounded-2xl border border-dashed transition-all cursor-text flex flex-col items-center justify-center gap-1 px-2 py-3 text-[11px] font-medium ${
+                          rowHasActiveBlock
+                            ? 'border-[#4A6D22]/45 dark:border-[#D0E8B2]/40 bg-[#EDF5E0]/35 dark:bg-[#232F1A]/30 text-[#4A6D22] dark:text-[#D0E8B2] opacity-100'
+                            : 'border-[#E1E4D5]/80 dark:border-[#43493E]/70 bg-transparent hover:border-[#4A6D22]/50 dark:hover:border-[#D0E8B2]/45 hover:bg-[#EDF5E0]/30 dark:hover:bg-[#232F1A]/25 text-[#8F9285] hover:text-[#4A6D22] dark:hover:text-[#D0E8B2] opacity-55 hover:opacity-100'
+                        }`}
+                        title="نوشتن متن در فضای خالی کنار تصویر"
+                      >
+                        <PenLine className="w-3.5 h-3.5 opacity-75 group-hover/slot:scale-110 transition-transform" />
+                        <span className="leading-snug text-center">نوشتن متن اینجا</span>
+                      </button>
+                    </div>
+                  );
+
+                  const firstImg = rowBlocks.find((b) => isImageMediaBlock(b, attMap)) || rowBlocks[0];
+
+                  return (
+                    <div
+                      key={`row-${rowBlocks[0].id}`}
+                      data-media-row="true"
+                      className={`flex flex-wrap items-start ${singleAlign} -mx-1.5 gap-y-2.5`}
+                    >
+                      {showRightSlot && firstImg && renderEmptySideSlot('right', firstImg.id)}
+
+                      {rowBlocks.map((block) => {
+                        const isMatched = Boolean(searchQuery.trim() && blockMatchesQuery(block, searchQuery));
+                        const isActiveMatch = Boolean(searchQuery.trim() && activeMatchBlockId === block.id);
+                        const isImgBlock = isImageMediaBlock(block, attMap);
+                        const pct = Math.min(100, Math.max(15, block.width || 100));
+                        return (
+                          <div
+                            key={block.id}
+                            id={`editor-block-${block.id}`}
+                            data-block-id={block.id}
+                            {...(isImgBlock ? { 'data-media-image-block': 'true' } : {})}
+                            style={isImgBlock ? { width: `${pct}%` } : undefined}
+                            className={`${
+                              isImgBlock ? '' : 'flex-1 min-w-[110px] sm:min-w-[150px]'
+                            } px-1.5 box-border transition-all duration-150 rounded-2xl ${
+                              isActiveMatch && (isImgBlock || block.type !== 'paragraph')
+                                ? 'ring-2 ring-[#4A6D22] bg-[#EDF5E0] dark:bg-[#232F1A] p-1.5 shadow-md'
+                                : isMatched && (isImgBlock || block.type !== 'paragraph')
+                                ? 'bg-[#F5F8F0]/70 dark:bg-[#1E2618]/50 p-1'
+                                : ''
+                            }`}
+                          >
+                            <BlockEditor
+                              block={block}
+                              attachments={attachments}
+                              commandExecutor={runCommand}
+                              onUpdate={updateBlock}
+                              onDelete={deleteBlock}
+                              onPickMedia={handlePickMedia}
+                              onZoomImage={(url) => setZoomedImage(url)}
+                              onAddGalleryItems={handleAddGalleryItems}
+                              onReplaceGalleryItem={handleReplaceGalleryItem}
+                              onRemoveGalleryItem={handleRemoveGalleryItem}
+                              onSplitGalleryToMedia={handleSplitGalleryToMedia}
+                              onExtractImageText={(url, name, blockId) => {
+                                pendingInsertRef.current = {
+                                  anchor: null,
+                                  blockId: blockId || lastActiveBlockIdRef.current,
+                                };
+                                setImageToTextSource({ url, name });
+                                setImageToTextOpen(true);
+                              }}
+                              onStartDragFromHandle={startDragFromHandle}
+                              onImagePointerDown={handleImagePointerDown}
+                              isDragging={dragState?.blockId === block.id}
+                              isAloneInRow={rowBlocks.length === 1}
+                              active={activeBlockId === block.id}
+                              searchQuery={searchQuery}
+                              showPlaceholder={false}
+                              onActivateChange={(isActive) => {
+                                lastActiveBlockIdRef.current = block.id;
+                                setActiveBlockId(isActive ? block.id : null);
+                              }}
+                            />
+                          </div>
+                        );
+                      })}
+
+                      {showLeftSlot && firstImg && renderEmptySideSlot('left', firstImg.id, !isSingleImageRow)}
+                    </div>
+                  );
+                }
+
+                const block = group.block;
                 const isMatched = Boolean(searchQuery.trim() && blockMatchesQuery(block, searchQuery));
                 const isActiveMatch = Boolean(searchQuery.trim() && activeMatchBlockId === block.id);
                 const isFirstAndEmpty =
-                  idx === 0 && displayedBlocks.length === 1 && block.type === 'paragraph' && !block.text;
+                  displayedBlocks.length === 1 &&
+                  block.type === 'paragraph' &&
+                  !block.text;
                 return (
                   <div
                     key={block.id}
@@ -2374,6 +2902,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                       onAddGalleryItems={handleAddGalleryItems}
                       onReplaceGalleryItem={handleReplaceGalleryItem}
                       onRemoveGalleryItem={handleRemoveGalleryItem}
+                      onSplitGalleryToMedia={handleSplitGalleryToMedia}
                       onExtractImageText={(url, name, blockId) => {
                         pendingInsertRef.current = {
                           anchor: null,
@@ -2400,6 +2929,161 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                 className="min-h-[28vh] w-full cursor-text"
               />
             </div>
+
+            {/* Floating Active Image Controls Bar (resize presets, align, zoom, OCR, delete) */}
+            {activeImageInfo && !dragState && (
+              <div
+                data-toolbar="active-image"
+                onMouseDown={(e) => {
+                  if ((e.target as HTMLElement).tagName !== 'INPUT') e.preventDefault();
+                }}
+                className="sticky bottom-3 z-40 mx-auto w-fit max-w-full bg-[#FAF9F5]/95 dark:bg-[#1C1C17]/95 backdrop-blur-md border border-[#D0E8B2] dark:border-[#3D522C] rounded-2xl shadow-xl px-2.5 py-2 flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 anim-scale-in"
+              >
+                <div className="flex items-center gap-1 bg-[#EDEEEB] dark:bg-[#12140E] rounded-xl p-0.5">
+                  {[25, 33, 50, 75, 100].map((preset) => {
+                    const currentW = Math.round(activeImageInfo.block.width || 100);
+                    const isSelected = currentW === preset;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => updateBlock(activeImageInfo.block.id, { width: preset })}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-bold tabular-nums transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-[#4A6D22] text-white dark:bg-[#D0E8B2] dark:text-[#1A3700] shadow-2xs'
+                            : 'text-[#5E6258] dark:text-[#8F9285] hover:bg-black/5 dark:hover:bg-white/10'
+                        }`}
+                        dir="ltr"
+                      >
+                        {preset}%
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-1.5 px-1">
+                  <input
+                    type="range"
+                    min={15}
+                    max={100}
+                    value={activeImageInfo.block.width || 100}
+                    onChange={(e) =>
+                      updateBlock(activeImageInfo.block.id, { width: Number(e.target.value) })
+                    }
+                    className="w-20 sm:w-24 h-1.5 accent-[#4A6D22] dark:accent-[#D0E8B2] cursor-pointer"
+                  />
+                  <span
+                    className="text-[10px] font-bold text-[#4A6D22] dark:text-[#D0E8B2] tabular-nums w-8 text-center"
+                    dir="ltr"
+                  >
+                    {Math.round(activeImageInfo.block.width || 100)}%
+                  </span>
+                </div>
+
+                {activeImageInfo.rowSize === 1 && (activeImageInfo.block.width || 100) < 100 && (
+                  <div className="flex items-center gap-0.5 bg-[#EDEEEB] dark:bg-[#12140E] rounded-xl p-0.5">
+                    {(
+                      [
+                        { val: 'start', title: 'چینش راست', Icon: AlignRight },
+                        { val: 'center', title: 'چینش وسط', Icon: AlignCenter },
+                        { val: 'end', title: 'چینش چپ', Icon: AlignLeft },
+                      ] as const
+                    ).map(({ val, title: btnTitle, Icon }) => {
+                      const isCur = (activeImageInfo.block.align || 'center') === val;
+                      return (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => updateBlock(activeImageInfo.block.id, { align: val })}
+                          className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                            isCur
+                              ? 'bg-[#D0E8B2] text-[#1A3700] dark:bg-[#324B10] dark:text-[#D0E8B2]'
+                              : 'text-[#5E6258] dark:text-[#8F9285] hover:bg-black/5 dark:hover:bg-white/10'
+                          }`}
+                          title={btnTitle}
+                        >
+                          <Icon className="w-3.5 h-3.5" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const url =
+                        activeImageInfo.attachment.localPreviewUrl || activeImageInfo.attachment.url;
+                      if (url) setZoomedImage(url);
+                    }}
+                    className="p-1.5 rounded-xl bg-[#EDEEEB] dark:bg-[#12140E] hover:bg-[#D0E8B2]/50 text-[#3F4A35] dark:text-[#BCC2B2] transition-colors cursor-pointer"
+                    title="بزرگ‌نمایی تصویر"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handlePickMedia(activeImageInfo.block.id)}
+                    className="p-1.5 rounded-xl bg-[#EDEEEB] dark:bg-[#12140E] hover:bg-[#D0E8B2]/50 text-[#3F4A35] dark:text-[#BCC2B2] transition-colors cursor-pointer"
+                    title="جایگزینی تصویر"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const imgAlign = activeImageInfo.block.align || 'center';
+                      const preferredSide = imgAlign === 'end' ? 'right' : 'left';
+                      handleAddSideText(activeImageInfo.block.id, preferredSide);
+                    }}
+                    className="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-[#EDEEEB] dark:bg-[#12140E] hover:bg-[#D0E8B2]/50 text-[#3F4A35] dark:text-[#BCC2B2] text-[10px] font-bold transition-colors cursor-pointer"
+                    title="نوشتن متن در فضای خالی کنار تصویر"
+                  >
+                    <PenLine className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">متن کنار تصویر</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      pendingInsertRef.current = {
+                        anchor: null,
+                        blockId: activeImageInfo.block.id,
+                      };
+                      setImageToTextSource({
+                        url: activeImageInfo.attachment.url,
+                        name: activeImageInfo.attachment.name,
+                      });
+                      setImageToTextOpen(true);
+                    }}
+                    className="p-1.5 rounded-xl bg-[#EDF5E0] dark:bg-[#232F1A] hover:bg-[#D0E8B2]/70 text-[#4A6D22] dark:text-[#D0E8B2] transition-colors cursor-pointer"
+                    title="استخراج متن از تصویر"
+                  >
+                    <ScanText className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      deleteBlock(activeImageInfo.block.id);
+                      setActiveBlockId(null);
+                    }}
+                    className="p-1.5 rounded-xl bg-[#EDEEEB] dark:bg-[#12140E] hover:bg-[#A64D3B]/15 text-[#8F9285] hover:text-[#A64D3B] transition-colors cursor-pointer"
+                    title="حذف تصویر"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveBlockId(null)}
+                    className="p-1.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 text-[#8F9285] transition-colors cursor-pointer"
+                    title="بستن نوار تنظیمات"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+            </div>
           </div>
 
           <FloatingSelectionToolbar
@@ -2408,7 +3092,16 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             activeMarks={activeMarks}
             activeHighlightColor={activeHighlightColor}
           />
-          </div>
+
+          <NoteSymbolKeyboard
+            isOpen={symbolKeyboardOpen}
+            onClose={() => setSymbolKeyboardOpen(false)}
+            onInsertSymbol={handleInsertSymbol}
+            onInsertBranchPreset={handleInsertBranchPreset}
+            onSpace={handleKeyboardSpace}
+            onNewline={handleKeyboardNewline}
+            onBackspace={handleKeyboardBackspace}
+          />
         </div>
 
         {/* Import-text popover */}
@@ -2556,28 +3249,71 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         onDismiss={() => setUploadProgress(null)}
       />
 
-      {/* Image Zoom Lightbox */}
-      {zoomedImage && (
-        <div
-          className="fixed inset-0 z-[100] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setZoomedImage(null)}
-        >
-          <button
-            type="button"
-            onClick={() => setZoomedImage(null)}
-            className="absolute top-4 left-4 p-2.5 rounded-2xl bg-white/15 text-white hover:bg-white/30"
-            title="بستن"
-          >
-            <X className="w-5 h-5" />
-          </button>
-          <img
-            src={zoomedImage}
-            alt="نمایش کامل تصویر"
-            className="max-w-full max-h-[88vh] object-contain rounded-2xl shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          />
+      {/* Image Drag-and-Drop Visual Overlay (drop indicator + floating finger/mouse ghost) */}
+      {dragState && (
+        <div className="fixed inset-0 z-[110] pointer-events-none select-none">
+          {dragState.dropTarget &&
+            (dragState.dropTarget.kind === 'beside-media' ? (
+              <div
+                style={{
+                  top: `${dragState.dropTarget.rect.top}px`,
+                  left: `${
+                    dragState.dropTarget.side === 'left'
+                      ? dragState.dropTarget.rect.left
+                      : dragState.dropTarget.rect.left + dragState.dropTarget.rect.width * 0.5
+                  }px`,
+                  width: `${dragState.dropTarget.rect.width * 0.5}px`,
+                  height: `${dragState.dropTarget.rect.height}px`,
+                }}
+                className="fixed rounded-2xl bg-[#4A6D22]/20 dark:bg-[#D0E8B2]/20 border-2 border-dashed border-[#4A6D22] dark:border-[#D0E8B2] flex items-center justify-center transition-all duration-75"
+              >
+                <div
+                  style={{
+                    [dragState.dropTarget.side === 'left' ? 'left' : 'right']: '-4px',
+                  }}
+                  className="absolute inset-y-1 w-1.5 rounded-full bg-[#4A6D22] dark:bg-[#D0E8B2] shadow-md"
+                />
+                <span className="px-2.5 py-1 rounded-full bg-[#4A6D22] dark:bg-[#D0E8B2] text-white dark:text-[#1A3700] text-[10px] font-bold shadow-md">
+                  قرارگیری در کنار هم
+                </span>
+              </div>
+            ) : (
+              <div
+                style={{
+                  top: `${dragState.dropTarget.rect.top}px`,
+                  left: `${dragState.dropTarget.rect.left}px`,
+                  width: `${dragState.dropTarget.rect.width}px`,
+                }}
+                className="fixed -translate-y-1/2 flex items-center"
+              >
+                <span className="w-2.5 h-2.5 rounded-full bg-[#4A6D22] dark:bg-[#D0E8B2] shrink-0 shadow-sm" />
+                <div className="flex-1 h-1 bg-[#4A6D22] dark:bg-[#D0E8B2] rounded-full shadow-sm" />
+                <span className="w-2.5 h-2.5 rounded-full bg-[#4A6D22] dark:bg-[#D0E8B2] shrink-0 shadow-sm" />
+              </div>
+            ))}
+
+          {/* Floating thumbnail following finger / cursor */}
+          {dragState.previewUrl && (
+            <div
+              style={{
+                top: `${dragState.clientY}px`,
+                left: `${dragState.clientX}px`,
+                transform: 'translate(-50%, -60%) scale(0.96)',
+              }}
+              className="fixed w-24 h-24 rounded-2xl overflow-hidden border-2 border-[#4A6D22] dark:border-[#D0E8B2] bg-white/90 dark:bg-[#1C1C17]/90 shadow-2xl opacity-90"
+            >
+              <img
+                src={dragState.previewUrl}
+                alt=""
+                className="w-full h-full object-cover"
+              />
+            </div>
+          )}
         </div>
       )}
+
+      {/* Image Zoom Lightbox */}
+      <ImageLightbox src={zoomedImage} onClose={() => setZoomedImage(null)} />
     </div>
   );
 };
