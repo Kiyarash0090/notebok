@@ -1,3 +1,5 @@
+import { insertLineBreakInRichEditor, sanitizeInlineMarks } from './marks';
+
 function setNativeInputValue(
   el: HTMLInputElement | HTMLTextAreaElement,
   nextValue: string,
@@ -14,7 +16,9 @@ function setNativeInputValue(
   } else {
     el.value = nextValue;
   }
-  el.focus({ preventScroll: true });
+  if (document.activeElement !== el) {
+    el.focus({ preventScroll: true });
+  }
   try {
     el.setSelectionRange(caretStart, caretEnd);
   } catch {
@@ -58,7 +62,9 @@ export function insertTextIntoTarget(
 
   const root = target.el;
   if (!root.isConnected) return false;
-  root.focus({ preventScroll: true });
+  if (document.activeElement !== root) {
+    root.focus({ preventScroll: true });
+  }
 
   const sel = window.getSelection();
   if (!sel) return false;
@@ -128,7 +134,9 @@ export function backspaceInTarget(target: EditableTarget): boolean {
 
   const root = target.el;
   if (!root.isConnected) return false;
-  root.focus({ preventScroll: true });
+  if (document.activeElement !== root) {
+    root.focus({ preventScroll: true });
+  }
 
   const sel = window.getSelection();
   if (!sel) return false;
@@ -178,7 +186,9 @@ export function newlineInTarget(target: EditableTarget): boolean {
 
   const root = target.el;
   if (!root.isConnected) return false;
-  root.focus({ preventScroll: true });
+  if (document.activeElement !== root) {
+    root.focus({ preventScroll: true });
+  }
 
   const sel = window.getSelection();
   if (!sel) return false;
@@ -196,37 +206,8 @@ export function newlineInTarget(target: EditableTarget): boolean {
     }
   }
 
-  const range = sel.getRangeAt(0);
-  if (!range.collapsed) {
-    range.deleteContents();
-  }
-
-  const tailRange = document.createRange();
-  tailRange.setStart(range.endContainer, range.endOffset);
-  tailRange.setEnd(root, root.childNodes.length);
-  const tailText = tailRange.toString().replace(/\u200B/g, '');
-  const tailFrag = tailRange.cloneContents();
-  const hasNonSentinelAfter =
-    tailText.length > 0 ||
-    Array.from(tailFrag.querySelectorAll('*')).some(
-      (node) => !(node.tagName === 'BR' && node.getAttribute('data-sentinel') === 'true')
-    );
-
-  const br = document.createElement('br');
-  range.insertNode(br);
-
-  root.querySelectorAll('br[data-sentinel="true"]').forEach((s) => s.remove());
-  if (!hasNonSentinelAfter) {
-    const sentinel = document.createElement('br');
-    sentinel.setAttribute('data-sentinel', 'true');
-    br.parentNode?.insertBefore(sentinel, br.nextSibling);
-  }
-
-  const nextRange = document.createRange();
-  nextRange.setStartAfter(br);
-  nextRange.collapse(true);
-  sel.removeAllRanges();
-  sel.addRange(nextRange);
+  insertLineBreakInRichEditor(root, false);
+  sanitizeInlineMarks(root);
 
   root.dispatchEvent(new Event('input', { bubbles: true }));
   document.dispatchEvent(new Event('selectionchange'));

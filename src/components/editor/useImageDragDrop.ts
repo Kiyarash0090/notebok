@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { NoteAttachment, NoteBlock } from '../../types';
-import { createBlock, isImageMediaBlock, sanitizeInRowBlocks, unifyParagraphBlocks } from '../../lib/blocks';
+import { createBlock, isResizableMediaBlock, sanitizeInRowBlocks, unifyParagraphBlocks } from '../../lib/blocks';
 import { editorHtmlToMarkdown } from '../../lib/richText';
 
 export type DropTarget =
@@ -219,7 +219,7 @@ function computeLineSplitInParagraph(
 
 function isRowMember(block: NoteBlock | undefined, attachmentMap: Map<string, NoteAttachment>): boolean {
   if (!block) return false;
-  return isImageMediaBlock(block, attachmentMap) || Boolean(block.inRow);
+  return isResizableMediaBlock(block, attachmentMap) || Boolean(block.inRow);
 }
 
 function getRowContiguousBounds(
@@ -272,13 +272,13 @@ export function applyImageDrop(
 
     remaining.splice(insertIdx, 0, movedBlock);
 
-    // Smart width fitting so side-by-side images sit cleanly on the same row
+    // Smart width fitting so side-by-side media items sit cleanly on the same row
     const { start, end } = getRowContiguousBounds(remaining, attachmentMap, insertIdx);
     const rowItems = remaining.slice(start, end + 1);
-    const rowImages = rowItems.filter((b) => isImageMediaBlock(b, attachmentMap));
-    const hasSideText = rowItems.some((b) => !isImageMediaBlock(b, attachmentMap));
+    const rowMedia = rowItems.filter((b) => isResizableMediaBlock(b, attachmentMap));
+    const hasSideText = rowItems.some((b) => !isResizableMediaBlock(b, attachmentMap));
     const rowBudget = hasSideText ? 76 : 100;
-    const otherSum = rowImages
+    const otherSum = rowMedia
       .filter((b) => b.id !== movedBlock.id)
       .reduce((acc, b) => acc + (b.width || 100), 0);
     const movedWidth = movedBlock.width || 100;
@@ -288,14 +288,14 @@ export function applyImageDrop(
       if (freeSpace >= 25) {
         movedBlock.width = Math.min(50, Math.floor(freeSpace));
       } else {
-        const count = rowImages.length;
+        const count = rowMedia.length;
         const evenWidth =
           count === 2
             ? Math.floor((rowBudget - 4) / 2)
             : count === 3
             ? Math.floor((rowBudget - 4) / 3)
             : Math.max(20, Math.floor((rowBudget - 4) / Math.max(1, count)));
-        for (const item of rowImages) {
+        for (const item of rowMedia) {
           if ((item.width || 100) > evenWidth) {
             item.width = evenWidth;
           }
@@ -360,9 +360,9 @@ export function useImageDragDrop({
       const container = blocksContainerRef.current;
       if (!container) return null;
 
-      // 1. Check if hovering over or beside another image media block
+      // 1. Check if hovering over or beside another media block (image, audio, video, document)
       const mediaEls = Array.from(
-        container.querySelectorAll<HTMLElement>('[data-media-image-block="true"]')
+        container.querySelectorAll<HTMLElement>('[data-media-block="true"], [data-media-image-block="true"]')
       );
       for (const el of mediaEls) {
         const bid = el.getAttribute('data-block-id');

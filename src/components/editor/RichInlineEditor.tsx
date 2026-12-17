@@ -1,15 +1,21 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, Trash2, X } from 'lucide-react';
 import {
   editorHtmlToMarkdown,
   markdownToEditorHtml,
   renderLatexToChipHtml,
-  RICH_MARK_CLASSES,
   tryAutoConvertDelimiter,
   tryAutoConvertListPrefix,
 } from '../../lib/richText';
+import {
+  cleanupDetachedEmptyMarks,
+  insertLineBreakInRichEditor,
+  sanitizeInlineMarks,
+  unwrapListItemToPlainLine,
+} from '../../lib/marks';
 import { InlineText } from '../blocks/InlineText';
 import { MathRenderer } from '../MathRenderer';
+import { useSuppressNativeKeyboard } from './EditorKeyboardContext';
 
 interface RichInlineEditorProps {
   value: string;
@@ -72,7 +78,9 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
   const internalRef = useRef<HTMLDivElement | null>(null);
   const lastMarkdownRef = useRef<string | null>(null);
   const isComposingRef = useRef(false);
+  const handledEnterRef = useRef(false);
   const [isFocused, setIsFocused] = useState(false);
+  const suppressNativeKeyboard = useSuppressNativeKeyboard();
 
   // Inline LaTeX chip edit modal state
   const [editingMathChip, setEditingMathChip] = useState<{
@@ -92,6 +100,22 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
     },
     [editorRef]
   );
+
+  const showSearchHighlighted = Boolean(searchQuery && searchQuery.trim() && !isFocused && value.trim());
+
+  useLayoutEffect(() => {
+    const el = internalRef.current;
+    if (!el) return;
+    if (suppressNativeKeyboard) {
+      el.inputMode = 'none';
+      el.setAttribute('inputmode', 'none');
+      el.setAttribute('virtualkeyboardpolicy', 'manual');
+    } else {
+      el.removeAttribute('inputmode');
+      el.inputMode = '';
+      el.removeAttribute('virtualkeyboardpolicy');
+    }
+  }, [suppressNativeKeyboard, showSearchHighlighted]);
 
   // Sync external value changes into contentEditable without disturbing live typing caret
   useEffect(() => {
@@ -144,13 +168,28 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
 
     if (renderMath) {
       if (!singleLine && tryAutoConvertListPrefix(el)) {
+        sanitizeInlineMarks(el);
         emitChange(el);
         return;
       }
       tryAutoConvertDelimiter(el);
     }
+    sanitizeInlineMarks(el);
     emitChange(el);
   }, [emitChange, renderMath, singleLine]);
+
+  useEffect(() => {
+    if (!isFocused) return;
+    const onSelChange = () => {
+      const el = internalRef.current;
+      if (!el || isComposingRef.current) return;
+      if (cleanupDetachedEmptyMarks(el)) {
+        emitChange(el);
+      }
+    };
+    document.addEventListener('selectionchange', onSelChange);
+    return () => document.removeEventListener('selectionchange', onSelChange);
+  }, [isFocused, emitChange]);
 
   const findClosestLi = (node: Node | null, root: HTMLElement): HTMLElement | null => {
     let cur: Node | null = node;
@@ -163,117 +202,8 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
     return null;
   };
 
-  const unwrapListItemToPlainLine = (li: HTMLElement, el: HTMLElement, sel: Selection) => {
-    const parentList = li.parentElement;
-    if (!parentList || !el.contains(parentList)) return;
-
-    const listTag = parentList.tagName.toLowerCase() === 'ol' ? 'ol' : 'ul';
-    const listClass = parentList.className;
-    const origStart = parseInt(parentList.getAttribute('start') || '1', 10) || 1;
-    const parentDir = parentList.getAttribute('data-dir');
-    const validDir = parentDir === 'rtl' || parentDir === 'ltr' ? parentDir : null;
-    const allLis = Array.from(parentList.children).filter(
-      (c): c is HTMLElement => c.tagName.toUpperCase() === 'LI'
-    );
-    const idx = allLis.indexOf(li);
-    if (idx === -1) return;
-
-    const beforeLis = allLis.slice(0, idx);
-    const afterLis = allLis.slice(idx + 1);
-
-    const frag = document.createDocumentFragment();
-
-    if (beforeLis.length > 0) {
-      const prevList = document.createElement(listTag);
-      prevList.dir = validDir || 'auto';
-      if (validDir) prevList.setAttribute('data-dir', validDir);
-      if (listTag === 'ol' && origStart > 1) {
-        prevList.setAttribute('start', String(origStart));
-      }
-      prevList.className = listClass;
-      beforeLis.forEach((item) => prevList.appendChild(item));
-      frag.appendChild(prevList);
-    } else if (
-      parentList.previousSibling &&
-      !(
-        parentList.previousSibling.nodeType === Node.ELEMENT_NODE &&
-        ['BR', 'UL', 'OL'].includes((parentList.previousSibling as HTMLElement).tagName.toUpperCase())
-      )
-    ) {
-      frag.appendChild(document.createElement('br'));
-    }
-
-    const liChildren = Array.from(li.childNodes);
-    while (
-      liChildren.length > 0 &&
-      liChildren[liChildren.length - 1].nodeType === Node.ELEMENT_NODE &&
-      (liChildren[liChildren.length - 1] as HTMLElement).tagName.toUpperCase() === 'BR'
-    ) {
-      liChildren.pop();
-    }
-
-    const liHasMeaningful =
-      (li.textContent || '').replace(/\u200B/g, '') !== '' || Boolean(li.querySelector('[data-latex]'));
-
-    let focusTarget: Node;
-    let focusOffset = 0;
-
-    if (!liHasMeaningful || liChildren.length === 0) {
-      const zwsp = document.createTextNode('\u200B');
-      frag.appendChild(zwsp);
-      focusTarget = zwsp;
-      focusOffset = 1;
-    } else {
-      liChildren.forEach((child) => frag.appendChild(child));
-      focusTarget = liChildren[0];
-      focusOffset = 0;
-    }
-
-    if (afterLis.length > 0) {
-      frag.appendChild(document.createElement('br'));
-      const nextList = document.createElement(listTag);
-      nextList.dir = validDir || 'auto';
-      if (validDir) nextList.setAttribute('data-dir', validDir);
-      if (listTag === 'ol') {
-        const nextStart = origStart + idx + 1;
-        if (nextStart > 1) {
-          nextList.setAttribute('start', String(nextStart));
-        }
-      }
-      nextList.className = listClass;
-      afterLis.forEach((item) => nextList.appendChild(item));
-      frag.appendChild(nextList);
-    } else if (parentList.nextSibling) {
-      const nextSib = parentList.nextSibling;
-      const isNextSentinel =
-        nextSib.nodeType === Node.ELEMENT_NODE &&
-        (nextSib as HTMLElement).getAttribute('data-sentinel') === 'true';
-      if (isNextSentinel) {
-        if (!liHasMeaningful || liChildren.length === 0) {
-          // Sentinel already exists right after parentList
-        }
-      } else {
-        frag.appendChild(document.createElement('br'));
-      }
-    } else if (!liHasMeaningful || liChildren.length === 0) {
-      el.querySelectorAll('br[data-sentinel="true"]').forEach((s) => s.remove());
-      const sentinel = document.createElement('br');
-      sentinel.setAttribute('data-sentinel', 'true');
-      frag.appendChild(sentinel);
-    }
-
-    parentList.parentNode?.replaceChild(frag, parentList);
-
-    const nextRange = document.createRange();
-    if (focusTarget.nodeType === Node.TEXT_NODE) {
-      nextRange.setStart(focusTarget, focusOffset);
-    } else {
-      nextRange.setStartBefore(focusTarget);
-    }
-    nextRange.collapse(true);
-    sel.removeAllRanges();
-    sel.addRange(nextRange);
-
+  const handleUnwrapListItem = (li: HTMLElement, el: HTMLElement, sel: Selection) => {
+    unwrapListItemToPlainLine(li, el, sel);
     emitChange(el);
   };
 
@@ -314,7 +244,7 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
           const hasBrBefore = Boolean(beforeFrag.querySelector('br'));
           if (beforeText === '' && !hasLatexBefore && !hasBrBefore) {
             e.preventDefault();
-            unwrapListItemToPlainLine(li, el, sel);
+            handleUnwrapListItem(li, el, sel);
             return;
           }
         }
@@ -365,6 +295,11 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
     }
 
     if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+      handledEnterRef.current = true;
+      setTimeout(() => {
+        handledEnterRef.current = false;
+      }, 60);
+
       if (singleLine) {
         e.preventDefault();
         return;
@@ -372,170 +307,28 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
 
       e.preventDefault();
       const el = internalRef.current;
-      const sel = window.getSelection();
-      if (!el || !sel || sel.rangeCount === 0) return;
-
-      const range = sel.getRangeAt(0);
-      if (!range.collapsed) {
-        range.deleteContents();
-      }
-
-      const activeLi = findClosestLi(range.startContainer, el);
-      if (activeLi) {
-        if (e.shiftKey) {
-          const tailRange = document.createRange();
-          tailRange.setStart(range.endContainer, range.endOffset);
-          tailRange.setEnd(activeLi, activeLi.childNodes.length);
-          const tailText = tailRange.toString().replace(/\u200B/g, '');
-          const tailFrag = tailRange.cloneContents();
-          const hasNonSentinelAfter =
-            tailText.length > 0 ||
-            Array.from(tailFrag.querySelectorAll('*')).some(
-              (node) =>
-                !(node.tagName === 'BR' && node.getAttribute('data-sentinel') === 'true')
-            );
-
-          const br = document.createElement('br');
-          range.insertNode(br);
-
-          activeLi.querySelectorAll('br[data-sentinel="true"]').forEach((s) => s.remove());
-
-          if (!hasNonSentinelAfter) {
-            const sentinel = document.createElement('br');
-            sentinel.setAttribute('data-sentinel', 'true');
-            br.parentNode?.insertBefore(sentinel, br.nextSibling);
-          }
-
-          const nextRange = document.createRange();
-          nextRange.setStartAfter(br);
-          nextRange.collapse(true);
-          sel.removeAllRanges();
-          sel.addRange(nextRange);
-
-          emitChange(el);
-          return;
-        }
-
-        const liIsEmpty =
-          (activeLi.textContent || '').replace(/\u200B/g, '').trim() === '' &&
-          !activeLi.querySelector('[data-latex]');
-        if (liIsEmpty) {
-          unwrapListItemToPlainLine(activeLi, el, sel);
-          return;
-        }
-
-        // Split current <li> at caret into a new <li>
-        const afterRange = document.createRange();
-        afterRange.setStart(range.startContainer, range.startOffset);
-        afterRange.setEnd(activeLi, activeLi.childNodes.length);
-        const afterFrag = afterRange.extractContents();
-
-        const parentListDir = activeLi.parentElement?.getAttribute('data-dir');
-        const newLi = document.createElement('li');
-        newLi.dir = parentListDir === 'rtl' || parentListDir === 'ltr' ? parentListDir : 'auto';
-        newLi.className = RICH_MARK_CLASSES.listItem;
-        newLi.appendChild(afterFrag);
-
-        const newLiHasContent =
-          (newLi.textContent || '').replace(/\u200B/g, '') !== '' || Boolean(newLi.querySelector('[data-latex]'));
-        if (!newLiHasContent) {
-          newLi.innerHTML = '';
-          newLi.appendChild(document.createElement('br'));
-        }
-
-        const oldLiHasContent =
-          (activeLi.textContent || '').replace(/\u200B/g, '') !== '' || Boolean(activeLi.querySelector('[data-latex]'));
-        if (!oldLiHasContent) {
-          activeLi.innerHTML = '';
-          activeLi.appendChild(document.createElement('br'));
-        }
-
-        activeLi.parentNode?.insertBefore(newLi, activeLi.nextSibling);
-
-        const nextRange = document.createRange();
-        nextRange.setStart(newLi, 0);
-        nextRange.collapse(true);
-        sel.removeAllRanges();
-        sel.addRange(nextRange);
-
+      if (!el) return;
+      if (insertLineBreakInRichEditor(el, e.shiftKey)) {
+        sanitizeInlineMarks(el);
         emitChange(el);
-        return;
       }
+    }
+  };
 
-      const activeDirDiv = findClosestDirDiv(range.startContainer, el);
-      if (activeDirDiv) {
-        const lineDir = activeDirDiv.getAttribute('data-dir') as 'rtl' | 'ltr';
-        const afterRange = document.createRange();
-        afterRange.setStart(range.startContainer, range.startOffset);
-        afterRange.setEnd(activeDirDiv, activeDirDiv.childNodes.length);
-        const afterFrag = afterRange.extractContents();
+  const handleBeforeInput = (e: React.FormEvent<HTMLDivElement>) => {
+    onBeforeInput?.(e);
+    if (e.defaultPrevented) return;
 
-        const newDiv = document.createElement('div');
-        newDiv.setAttribute('data-dir', lineDir);
-        newDiv.dir = lineDir;
-        newDiv.className = lineDir === 'ltr' ? 'text-left' : 'text-right';
-        newDiv.appendChild(afterFrag);
-
-        const newHasContent =
-          (newDiv.textContent || '').replace(/\u200B/g, '') !== '' ||
-          Boolean(newDiv.querySelector('[data-latex]'));
-        if (!newHasContent) {
-          newDiv.innerHTML = '';
-          newDiv.appendChild(document.createElement('br'));
-        }
-
-        const oldHasContent =
-          (activeDirDiv.textContent || '').replace(/\u200B/g, '') !== '' ||
-          Boolean(activeDirDiv.querySelector('[data-latex]'));
-        if (!oldHasContent) {
-          activeDirDiv.innerHTML = '';
-          activeDirDiv.appendChild(document.createElement('br'));
-        }
-
-        activeDirDiv.parentNode?.insertBefore(newDiv, activeDirDiv.nextSibling);
-
-        const nextRange = document.createRange();
-        nextRange.setStart(newDiv, 0);
-        nextRange.collapse(true);
-        sel.removeAllRanges();
-        sel.addRange(nextRange);
-
+    const nativeEvent = e.nativeEvent as InputEvent;
+    if (nativeEvent?.inputType === 'insertParagraph' || nativeEvent?.inputType === 'insertLineBreak') {
+      e.preventDefault();
+      if (singleLine || handledEnterRef.current) return;
+      const el = internalRef.current;
+      if (!el) return;
+      if (insertLineBreakInRichEditor(el, nativeEvent.inputType === 'insertLineBreak')) {
+        sanitizeInlineMarks(el);
         emitChange(el);
-        return;
       }
-
-      // Check if caret is at the very end of the editor (ignoring sentinel <br>)
-      const tailRange = document.createRange();
-      tailRange.setStart(range.endContainer, range.endOffset);
-      tailRange.setEnd(el, el.childNodes.length);
-      const tailText = tailRange.toString().replace(/\u200B/g, '');
-      const tailFrag = tailRange.cloneContents();
-      const hasNonSentinelAfter =
-        tailText.length > 0 ||
-        Array.from(tailFrag.querySelectorAll('*')).some(
-          (node) =>
-            !(node.tagName === 'BR' && node.getAttribute('data-sentinel') === 'true')
-        );
-
-      const br = document.createElement('br');
-      range.insertNode(br);
-
-      // Remove existing sentinel if any
-      el.querySelectorAll('br[data-sentinel="true"]').forEach((s) => s.remove());
-
-      if (!hasNonSentinelAfter) {
-        const sentinel = document.createElement('br');
-        sentinel.setAttribute('data-sentinel', 'true');
-        br.parentNode?.insertBefore(sentinel, br.nextSibling);
-      }
-
-      const nextRange = document.createRange();
-      nextRange.setStartAfter(br);
-      nextRange.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(nextRange);
-
-      emitChange(el);
     }
   };
 
@@ -580,6 +373,7 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
       sel.addRange(nextRange);
     }
 
+    sanitizeInlineMarks(el);
     emitChange(el);
   };
 
@@ -625,8 +419,6 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
     internalRef.current.focus();
   };
 
-  const showSearchHighlighted = Boolean(searchQuery && searchQuery.trim() && !isFocused && value.trim());
-
   return (
     <>
       {showSearchHighlighted ? (
@@ -648,6 +440,7 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
           ref={setRefs}
           contentEditable
           suppressContentEditableWarning
+          inputMode={suppressNativeKeyboard ? 'none' : undefined}
           role="textbox"
           aria-multiline={!singleLine}
           dir={dir}
@@ -664,7 +457,7 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
             handleInput();
           }}
           onKeyDown={handleKeyDown}
-          onBeforeInput={onBeforeInput}
+          onBeforeInput={handleBeforeInput}
           onPaste={handlePaste}
           onClick={handleClick}
           onMouseDown={onMouseDown}
@@ -676,6 +469,7 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
           onBlur={(e) => {
             setIsFocused(false);
             if (internalRef.current) {
+              sanitizeInlineMarks(internalRef.current, { removeEmptyAtCaret: true });
               emitChange(internalRef.current);
             }
             onBlur?.(e);
@@ -712,6 +506,7 @@ export const RichInlineEditor: React.FC<RichInlineEditorProps> = ({
             <input
               type="text"
               data-latex-input="true"
+              inputMode={suppressNativeKeyboard ? 'none' : undefined}
               dir="ltr"
               autoFocus
               value={editingMathChip.inner}

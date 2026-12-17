@@ -1283,10 +1283,20 @@ const IMAGE_FILE_EXTS = new Set([
 ]);
 
 function attachmentTypeForMime(mime: string, filename = ''): string {
-  const ext = path.extname(filename.split('?')[0]).toLowerCase();
-  if (mime.startsWith('image/') || IMAGE_FILE_EXTS.has(ext)) return 'image';
-  if (mime.startsWith('video/') || ['.mp4', '.webm', '.mov', '.mkv', '.avi'].includes(ext)) return 'video';
-  if (mime.startsWith('audio/') || ['.mp3', '.wav', '.weba', '.ogg', '.m4a', '.aac', '.flac'].includes(ext)) return 'audio';
+  const lowerMime = (mime || '').toLowerCase();
+  const baseName = path.basename(filename.split('?')[0]).toLowerCase();
+  const ext = path.extname(baseName);
+  if (lowerMime.startsWith('image/')) return 'image';
+  if (lowerMime.startsWith('audio/')) return 'audio';
+  if (lowerMime.startsWith('video/')) return 'video';
+  if (IMAGE_FILE_EXTS.has(ext)) return 'image';
+  if (
+    ['.mp3', '.wav', '.weba', '.ogg', '.m4a', '.aac', '.flac', '.opus'].includes(ext) ||
+    (ext === '.webm' && /^voice[-_]/.test(baseName))
+  ) {
+    return 'audio';
+  }
+  if (['.mp4', '.webm', '.mov', '.mkv', '.avi'].includes(ext)) return 'video';
   return 'document';
 }
 

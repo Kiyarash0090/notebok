@@ -1,8 +1,9 @@
 import React, { useRef, useState } from 'react';
-import { Maximize2, Move, ScanText, Trash2 } from 'lucide-react';
+import { Maximize2, Move, Trash2 } from 'lucide-react';
 import { NoteAttachment, NoteBlock } from '../../types';
 import { MediaFrame } from '../blocks/MediaFrame';
 import { isHeicFile } from '../../lib/media';
+import { useSuppressNativeKeyboard } from './EditorKeyboardContext';
 
 interface EditableMediaBlockProps {
   block: NoteBlock;
@@ -42,6 +43,7 @@ export const EditableMediaBlock: React.FC<EditableMediaBlockProps> = ({
 }) => {
   const [resizingWidth, setResizingWidth] = useState<number | null>(null);
   const frameRef = useRef<HTMLDivElement>(null);
+  const suppressNativeKeyboard = useSuppressNativeKeyboard();
 
   if (!attachment) {
     return (
@@ -262,6 +264,7 @@ export const EditableMediaBlock: React.FC<EditableMediaBlockProps> = ({
         {/* Caption field right under the image */}
         <textarea
           value={block.caption || ''}
+          inputMode={suppressNativeKeyboard ? 'none' : undefined}
           placeholder="توضیح زیر تصویر..."
           rows={Math.max(1, (block.caption || '').split('\n').length)}
           onFocus={onActivate}
@@ -282,17 +285,121 @@ export const EditableMediaBlock: React.FC<EditableMediaBlockProps> = ({
     );
   }
 
-  // Non-image media (video, audio, document)
+  // Non-image media (video, audio, document) — supports resizing, dragging, and side-by-side layout
+  const shownPct = resizingWidth ?? Math.min(100, Math.max(15, block.width || 100));
+
   return (
-    <div className="relative space-y-1.5">
-      <MediaFrame
-        attachment={attachment}
-        caption={block.caption}
-        width={block.width}
-      />
+    <div
+      ref={frameRef}
+      onPointerDownCapture={() => onActivate()}
+      className={`relative space-y-1 transition-opacity ${isDragging ? 'opacity-35' : ''}`}
+    >
+      <div
+        className={`group/media relative rounded-2xl transition-all ${
+          active || resizingWidth !== null
+            ? 'ring-2 ring-[#4A6D22]/45 dark:ring-[#D0E8B2]/45 shadow-sm'
+            : ''
+        }`}
+      >
+        <MediaFrame
+          attachment={attachment}
+          fillContainer
+        />
+
+        {/* Top-right floating Drag Handle (sits on border edge so player icons stay clear) */}
+        {onStartDragFromHandle && (
+          <button
+            type="button"
+            data-drag-handle="true"
+            onPointerDown={(e) => {
+              onActivate();
+              onStartDragFromHandle(block.id, '', e);
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className={`touch-none select-none absolute -top-2.5 right-2 z-20 flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#4A6D22] dark:bg-[#D0E8B2] text-white dark:text-[#1A3700] shadow-md transition-opacity cursor-grab active:cursor-grabbing ${
+              active ? 'opacity-100' : 'opacity-85 sm:opacity-0 sm:group-hover/media:opacity-100'
+            }`}
+            title="برای جابجایی و قرارگیری کنار متن یا فایل دیگر بکشید"
+          >
+            <Move className="w-3 h-3" />
+            <span className="text-[10px] font-bold hidden sm:inline">جابجایی</span>
+          </button>
+        )}
+
+        {/* Top-left floating % badge (sits on top edge so card controls remain unobstructed) */}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onActivate();
+          }}
+          className={`absolute -top-2.5 left-2 z-20 px-2 py-0.5 rounded-full bg-[#1C1C17]/85 dark:bg-[#E2E3DC]/90 text-white dark:text-[#12140E] text-[10px] font-bold tabular-nums shadow-sm transition-opacity cursor-pointer ${
+            active || resizingWidth !== null
+              ? 'opacity-100'
+              : 'opacity-80 sm:opacity-0 sm:group-hover/media:opacity-100'
+          }`}
+          dir="ltr"
+          title="تنظیمات اندازه فایل"
+        >
+          {shownPct}%
+        </button>
+
+        {/* Live width overlay while dragging corner */}
+        {resizingWidth !== null && (
+          <div
+            className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-black/20 backdrop-blur-[1px]"
+            dir="ltr"
+          >
+            <span className="px-3 py-1 rounded-full bg-black/80 text-white text-xs font-extrabold tabular-nums shadow-lg">
+              {resizingWidth}%
+            </span>
+          </div>
+        )}
+
+        {/* Bottom-left corner resize handle */}
+        <div
+          role="slider"
+          aria-label="تغییر اندازه فایل از گوشه چپ"
+          aria-valuemin={15}
+          aria-valuemax={100}
+          aria-valuenow={shownPct}
+          onPointerDown={(e) => startCornerResize('left', e)}
+          onClick={(e) => e.stopPropagation()}
+          className={`touch-none select-none absolute -bottom-1.5 -left-1.5 z-20 w-8 h-8 flex items-end justify-start p-1 cursor-nesw-resize transition-opacity ${
+            active || resizingWidth !== null
+              ? 'opacity-100'
+              : 'opacity-85 sm:opacity-0 sm:group-hover/media:opacity-100'
+          }`}
+          title="برای تغییر اندازه بکشید"
+        >
+          <span className="w-3.5 h-3.5 rounded-full bg-[#4A6D22] dark:bg-[#D0E8B2] border-2 border-white dark:border-[#12140E] shadow-md block" />
+        </div>
+
+        {/* Bottom-right corner resize handle */}
+        <div
+          role="slider"
+          aria-label="تغییر اندازه فایل از گوشه راست"
+          aria-valuemin={15}
+          aria-valuemax={100}
+          aria-valuenow={shownPct}
+          onPointerDown={(e) => startCornerResize('right', e)}
+          onClick={(e) => e.stopPropagation()}
+          className={`touch-none select-none absolute -bottom-1.5 -right-1.5 z-20 w-8 h-8 flex items-end justify-end p-1 cursor-nwse-resize transition-opacity ${
+            active || resizingWidth !== null
+              ? 'opacity-100'
+              : 'opacity-85 sm:opacity-0 sm:group-hover/media:opacity-100'
+          }`}
+          title="برای تغییر اندازه بکشید"
+        >
+          <span className="w-3.5 h-3.5 rounded-full bg-[#4A6D22] dark:bg-[#D0E8B2] border-2 border-white dark:border-[#12140E] shadow-md block" />
+        </div>
+      </div>
+
+      {/* Caption */}
       <textarea
         value={block.caption || ''}
-        placeholder="توضیح زیر رسانه (اختیاری)..."
+        inputMode={suppressNativeKeyboard ? 'none' : undefined}
+        placeholder="توضیح زیر فایل (اختیاری)..."
         rows={Math.max(1, (block.caption || '').split('\n').length)}
         onFocus={onActivate}
         onChange={(e) => onUpdate(block.id, { caption: e.target.value })}
@@ -306,8 +413,9 @@ export const EditableMediaBlock: React.FC<EditableMediaBlockProps> = ({
             el.style.height = `${el.scrollHeight}px`;
           }
         }}
-        className="w-full text-center text-xs text-[#5E6258] dark:text-[#8F9285] bg-transparent outline-none border-b border-transparent focus:border-[#4A6D22]/40 pb-0.5 resize-none overflow-hidden"
+        className="w-full text-center text-[11px] sm:text-xs text-[#5E6258] dark:text-[#8F9285] bg-transparent outline-none border-b border-transparent focus:border-[#4A6D22]/40 pb-0.5 resize-none overflow-hidden"
       />
+
       <div
         className={`flex items-center justify-center gap-3 transition-opacity ${
           active ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
@@ -318,18 +426,8 @@ export const EditableMediaBlock: React.FC<EditableMediaBlockProps> = ({
           onClick={() => onPickMedia(block.id)}
           className="text-[10px] font-bold text-[#4A6D22] dark:text-[#D0E8B2] hover:underline cursor-pointer"
         >
-          تغییر رسانه
+          تغییر فایل
         </button>
-        {onExtractImageText && attachment.type === 'image' && (
-          <button
-            type="button"
-            onClick={() => onExtractImageText(attachment.url, attachment.name, block.id)}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#EDF5E0] dark:bg-[#232F1A] text-[10px] font-bold text-[#4A6D22] dark:text-[#D0E8B2] cursor-pointer"
-          >
-            <ScanText className="w-3 h-3" />
-            استخراج متن
-          </button>
-        )}
         <button
           type="button"
           onMouseDown={(e) => e.preventDefault()}
@@ -338,7 +436,7 @@ export const EditableMediaBlock: React.FC<EditableMediaBlockProps> = ({
             onDelete(block.id);
           }}
           className="w-6 h-6 rounded-lg bg-[#FAF9F5]/90 dark:bg-[#1C1C17]/90 border border-[#E1E4D5]/80 dark:border-[#43493E]/80 text-[#8F9285] hover:text-[#A64D3B] flex items-center justify-center transition-colors shadow-2xs cursor-pointer"
-          title="حذف رسانه"
+          title="حذف فایل"
         >
           <Trash2 className="w-3.5 h-3.5" />
         </button>

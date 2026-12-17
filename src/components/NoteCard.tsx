@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   Pin,
   Star,
@@ -22,6 +23,7 @@ import { NOTE_COLORS } from '../constants';
 import { BlockRenderer } from './blocks/BlockRenderer';
 import { ensureBlocks } from '../lib/blocks';
 import { getCategoryPathString } from '../lib/categoryUtils';
+import { animatePopBurst } from '../lib/animeEffects';
 
 interface NoteCardProps {
   note: Note;
@@ -133,11 +135,15 @@ export const NoteCard: React.FC<NoteCardProps> = ({
   };
 
   return (
-    <div
+    <motion.div
       id={`note-card-${note.id}`}
+      data-anime-card="true"
+      layout="position"
+      whileHover={{ y: -2 }}
+      transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
       // Opening a card reads the note; editing is the explicit ✎ action below
       onClick={() => !isTrashView && onEdit(note, 'preview')}
-      className={`group relative rounded-[24px] border transition-all duration-200 hover:shadow-lg hover:-translate-y-0.5 cursor-pointer flex flex-col justify-between overflow-hidden ${
+      className={`group relative rounded-[24px] border transition-shadow duration-200 hover:shadow-lg cursor-pointer flex flex-col justify-between overflow-hidden ${
         colorObj.bgLight
       } ${colorObj.bgDark} ${colorObj.borderLight} ${colorObj.borderDark}`}
     >
@@ -168,13 +174,17 @@ export const NoteCard: React.FC<NoteCardProps> = ({
           {/* Pin & Star Quick Actions */}
           {!isTrashView && (
             <div className="flex items-center gap-1 shrink-0">
-              <button
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.82 }}
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (!note.isImportant) {
+                    animatePopBurst(e.currentTarget, '#FFE086');
+                  }
                   onToggleImportant(note.id);
                 }}
-                className={`p-1.5 rounded-xl transition-colors ${
+                className={`p-1.5 rounded-xl transition-colors cursor-pointer ${
                   note.isImportant
                     ? 'text-[#FFE086]'
                     : 'text-[#5E6258] dark:text-[#8F9285] hover:text-[#FFE086] opacity-100 sm:opacity-0 group-hover:opacity-100 focus:opacity-100'
@@ -182,23 +192,27 @@ export const NoteCard: React.FC<NoteCardProps> = ({
                 title="نکته مهم"
               >
                 <Star className={`w-4 h-4 ${note.isImportant ? 'fill-current' : ''}`} />
-              </button>
+              </motion.button>
 
-              <button
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.82 }}
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (!note.isPinned) {
+                    animatePopBurst(e.currentTarget, '#4A6D22');
+                  }
                   onTogglePin(note.id);
                 }}
-                className={`p-1.5 rounded-xl transition-colors ${
+                className={`p-1.5 rounded-xl transition-colors cursor-pointer ${
                   note.isPinned
                     ? 'text-[#4A6D22] dark:text-[#D0E8B2]'
                     : 'text-[#5E6258] dark:text-[#8F9285] hover:text-[#4A6D22] dark:hover:text-[#D0E8B2] opacity-100 sm:opacity-0 group-hover:opacity-100 focus:opacity-100'
                 }`}
                 title={note.isPinned ? 'برداشتن سنجاق' : 'سنجاق کردن به بالا'}
               >
-                <Pin className={`w-4 h-4 ${note.isPinned ? 'fill-current rotate-45' : ''}`} />
-              </button>
+                <Pin className={`w-4 h-4 transition-transform ${note.isPinned ? 'fill-current rotate-45' : ''}`} />
+              </motion.button>
             </div>
           )}
         </div>
@@ -319,25 +333,33 @@ export const NoteCard: React.FC<NoteCardProps> = ({
                 <Palette className="w-3.5 h-3.5" />
               </button>
 
-              {showColorMenu && (
-                <div
-                  ref={colorMenuRef}
-                  onClick={(e) => e.stopPropagation()}
-                  className="absolute bottom-8 left-0 z-20 flex flex-wrap gap-1.5 p-2 bg-white dark:bg-[#1C1C17] rounded-2xl shadow-xl border border-[#E1E4D5] dark:border-[#43493E] w-40"
-                >
-                  {NOTE_COLORS.map((col) => (
-                    <button
-                      key={col.id}
-                      type="button"
-                      onClick={(e) => handleChangeColor(e, col.id)}
-                      className={`w-5 h-5 rounded-full border border-[#E1E4D5] dark:border-[#43493E] ${col.bgLight} ${col.bgDark} transition-transform hover:scale-110 ${
-                        note.color === col.id ? 'ring-2 ring-[#4A6D22] dark:ring-[#D0E8B2] scale-110' : ''
-                      }`}
-                      title={col.name}
-                    />
-                  ))}
-                </div>
-              )}
+              <AnimatePresence>
+                {showColorMenu && (
+                  <motion.div
+                    ref={colorMenuRef}
+                    initial={{ opacity: 0, scale: 0.9, y: 6 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.9, y: 6 }}
+                    transition={{ type: 'spring', stiffness: 450, damping: 28 }}
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute bottom-8 left-0 z-20 flex flex-wrap gap-1.5 p-2 bg-white dark:bg-[#1C1C17] rounded-2xl shadow-xl border border-[#E1E4D5] dark:border-[#43493E] w-40 origin-bottom-left"
+                  >
+                    {NOTE_COLORS.map((col) => (
+                      <motion.button
+                        key={col.id}
+                        type="button"
+                        whileHover={{ scale: 1.15 }}
+                        whileTap={{ scale: 0.9 }}
+                        onClick={(e) => handleChangeColor(e, col.id)}
+                        className={`w-5 h-5 rounded-full border border-[#E1E4D5] dark:border-[#43493E] ${col.bgLight} ${col.bgDark} ${
+                          note.color === col.id ? 'ring-2 ring-[#4A6D22] dark:ring-[#D0E8B2] scale-110' : ''
+                        }`}
+                        title={col.name}
+                      />
+                    ))}
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
 
             {/* Copy Button */}
@@ -393,6 +415,6 @@ export const NoteCard: React.FC<NoteCardProps> = ({
           </div>
         )}
       </div>
-    </div>
+    </motion.div>
   );
 };

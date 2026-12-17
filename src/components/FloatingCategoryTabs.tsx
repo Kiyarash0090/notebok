@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useEffect, useState, useCallback } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   Layers,
   ChevronDown,
@@ -8,6 +9,7 @@ import {
 } from 'lucide-react';
 import { Category, ViewFilter } from '../types';
 import { getTotalCategoryNoteCount, getCategoryPath } from '../lib/categoryUtils';
+import { AnimatedNumber } from './animations/AnimatedNumber';
 
 interface FloatingCategoryTabsProps {
   categories: Category[];
@@ -517,7 +519,7 @@ export const FloatingCategoryTabs: React.FC<FloatingCategoryTabsProps> = ({
                   : 'bg-[#E2E6D7] dark:bg-[#2B3025] text-[#3B4035] dark:text-[#D5D9CA]'
               }`}
             >
-              {totalNotesCount}
+              <AnimatedNumber value={totalNotesCount} />
             </span>
           </button>
 
@@ -640,12 +642,18 @@ export const FloatingCategoryTabs: React.FC<FloatingCategoryTabsProps> = ({
         </div>
 
         {/* Bottom Shelf: Sleek Integrated Subcategories Drawer */}
-        {currentSubcategories.length > 0 && activeParentCategory && (
-          <div
-            className={`w-full flex items-center gap-1.5 border-t border-[#E2E6D8]/80 dark:border-[#383D33]/80 transition-all duration-200 animate-in fade-in slide-in-from-top-1 ${
-              isCompact ? 'pt-1 mt-1' : 'pt-1.5 mt-1.5'
-            }`}
-          >
+        <AnimatePresence initial={false}>
+          {currentSubcategories.length > 0 && activeParentCategory && (
+            <motion.div
+              key={activeParentCategory.id}
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              className={`w-full flex items-center gap-1.5 border-t border-[#E2E6D8]/80 dark:border-[#383D33]/80 overflow-hidden ${
+                isCompact ? 'pt-1 mt-1' : 'pt-1.5 mt-1.5'
+              }`}
+            >
             {/* Parent Breadcrumb Tag */}
             <div className="shrink-0 flex items-center gap-1 text-[11px] text-[#3B4035] dark:text-[#D0D4C5] font-medium pr-1">
               <span
@@ -751,8 +759,9 @@ export const FloatingCategoryTabs: React.FC<FloatingCategoryTabsProps> = ({
                 </button>
               )}
             </div>
-          </div>
-        )}
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
     </aside>
   );

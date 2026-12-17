@@ -163,9 +163,15 @@ export const parseLegacyContent = (content: string, attachments: NoteAttachment[
       const url = media[3].replace(/\|\d+px$/, '');
       let known = byUrl.get(url);
       if (!known) {
-        const isAudio = marker === '🎙️' || url.startsWith('data:audio') || /\.(mp3|wav|ogg|m4a|webm|aac)(\?.*)?$/i.test(url);
-        const isVideo = marker === '🎬' || url.startsWith('data:video') || /\.(mp4|webm|mov|mkv)(\?.*)?$/i.test(url);
         const isImage = marker === '!' || url.startsWith('data:image') || /\.(png|jpe?g|gif|webp|svg)(\?.*)?$/i.test(url);
+        const isVideoData = marker === '🎬' || url.startsWith('data:video');
+        const isAudio =
+          !isVideoData &&
+          (marker === '🎙️' ||
+            url.startsWith('data:audio') ||
+            /\.(mp3|wav|ogg|m4a|weba|aac|opus)(\?.*)?$/i.test(url) ||
+            /voice[-_][^/]*\.webm(\?.*)?$/i.test(url));
+        const isVideo = isVideoData || (!isAudio && /\.(mp4|webm|mov|mkv)(\?.*)?$/i.test(url));
         known = {
           id: uid('att'),
           name: caption || (isAudio ? 'ویس ضبط‌شده' : isVideo ? 'ویدیو' : isImage ? 'تصویر' : 'فایل پیوست'),
@@ -377,12 +383,29 @@ export function resolveMediaAttachment(
 ): NoteAttachment | undefined {
   if (block.type !== 'media') return undefined;
   const found = block.attachmentId ? attachmentMap.get(block.attachmentId) : undefined;
-  if (found) return found;
+  if (found) {
+    const lowerMime = (found.mimeType || '').toLowerCase();
+    const lowerName = (found.name || '').toLowerCase();
+    if (
+      found.type !== 'audio' &&
+      (lowerMime.startsWith('audio/') ||
+        lowerName.endsWith('.weba') ||
+        (/^voice[-_]/.test(lowerName) && lowerName.endsWith('.webm')))
+    ) {
+      return { ...found, type: 'audio' };
+    }
+    return found;
+  }
   if (block.text) {
-    const isAudio = block.text.startsWith('data:audio') || /\.(mp3|wav|ogg|m4a|webm|aac)(\?.*)?$/i.test(block.text);
-    const isVideo = block.text.startsWith('data:video') || /\.(mp4|webm|mov|mkv)(\?.*)?$/i.test(block.text);
     const isImage =
       block.text.startsWith('data:image') || /\.(png|jpe?g|gif|webp|svg|heic|heif)(\?.*)?$/i.test(block.text);
+    const isVideoData = block.text.startsWith('data:video');
+    const isAudio =
+      !isVideoData &&
+      (block.text.startsWith('data:audio') ||
+        /\.(mp3|wav|ogg|m4a|weba|aac|opus)(\?.*)?$/i.test(block.text) ||
+        /voice[-_][^/]*\.webm(\?.*)?$/i.test(block.text));
+    const isVideo = isVideoData || (!isAudio && /\.(mp4|webm|mov|mkv)(\?.*)?$/i.test(block.text));
     return {
       id: block.attachmentId || block.id,
       name: block.caption || (isAudio ? 'ویس ضبط‌شده' : isVideo ? 'ویدیو' : isImage ? 'تصویر' : 'رسانه'),
@@ -406,12 +429,21 @@ export function isImageMediaBlock(
   return att.type === 'image' || (att.type === 'document' && isHeicFile(att));
 }
 
+export function isResizableMediaBlock(
+  block: NoteBlock,
+  attachmentMap: Map<string, NoteAttachment>
+): boolean {
+  if (block.type !== 'media') return false;
+  return Boolean(resolveMediaAttachment(block, attachmentMap));
+}
+
 export type BlockRenderGroup =
   | { kind: 'single'; block: NoteBlock }
   | { kind: 'mediaRow'; blocks: NoteBlock[] };
 
-// Groups consecutive image media blocks (and any adjacent `inRow` text blocks)
-// into horizontal wrap rows so text can be written in empty spaces beside shrunk images.
+// Groups consecutive media blocks (images, audio, video, documents) and any
+// adjacent `inRow` text blocks into horizontal wrap rows so text or other media
+// can be placed beside shrunk media blocks.
 export function groupBlocksForRender(
   blocks: NoteBlock[],
   attachments: NoteAttachment[] = []
@@ -428,7 +460,7 @@ export function groupBlocksForRender(
   };
 
   for (const block of blocks) {
-    if (isImageMediaBlock(block, attachmentMap)) {
+    if (isResizableMediaBlock(block, attachmentMap)) {
       const prev = groups[groups.length - 1];
       if (prev && prev.kind === 'mediaRow' && !block.newRow) {
         if (pendingInRow.length === 0) {
@@ -461,7 +493,7 @@ export function groupBlocksForRender(
   return groups;
 }
 
-// Clears orphaned `inRow` flags on blocks that no longer share a row with any image.
+// Clears orphaned `inRow` flags on blocks that no longer share a row with any media block.
 export function sanitizeInRowBlocks(
   blocks: NoteBlock[],
   attachments: NoteAttachment[] = []

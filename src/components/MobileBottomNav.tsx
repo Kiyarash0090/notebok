@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   BookOpen,
   Star,
@@ -126,12 +127,17 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   }, [updateIndicator]);
 
   return (
-    <div
+    <motion.div
       ref={navRef}
-      className={`lg:hidden fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom,0px))] inset-x-3 mx-auto max-w-md z-40 bg-[#FAF9F5]/92 dark:bg-[#1C1C17]/92 backdrop-blur-xl border border-[#E1E4D5]/90 dark:border-[#43493E]/90 rounded-3xl px-2.5 py-1.5 flex items-center justify-between shadow-2xl shadow-black/15 dark:shadow-black/45 transition-all duration-300 ease-out ${
-        isHiddenOnScroll
-          ? 'translate-y-24 opacity-0 scale-95 pointer-events-none'
-          : 'translate-y-0 opacity-100 scale-100'
+      initial={false}
+      animate={{
+        y: isHiddenOnScroll ? 96 : 0,
+        opacity: isHiddenOnScroll ? 0 : 1,
+        scale: isHiddenOnScroll ? 0.95 : 1,
+      }}
+      transition={{ type: 'spring', stiffness: 360, damping: 30 }}
+      className={`lg:hidden fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom,0px))] inset-x-3 mx-auto max-w-md z-40 bg-[#FAF9F5]/92 dark:bg-[#1C1C17]/92 backdrop-blur-xl border border-[#E1E4D5]/90 dark:border-[#43493E]/90 rounded-3xl px-2.5 py-1.5 flex items-center justify-between shadow-2xl shadow-black/15 dark:shadow-black/45 ${
+        isHiddenOnScroll ? 'pointer-events-none' : ''
       }`}
     >
       {/* Smooth sliding active tab indicator */}
@@ -202,16 +208,19 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 
       {/* Central Floating Action Button (FAB) Natural Tones Style */}
       <div className="relative -top-3 flex items-center justify-center shrink-0 px-1">
-        <button
+        <motion.button
           type="button"
           id="btn-mobile-fab"
+          whileHover={{ scale: 1.06 }}
+          whileTap={{ scale: 0.88 }}
+          transition={{ type: 'spring', stiffness: 420, damping: 24 }}
           onClick={onOpenCreateModal}
-          className="w-12 h-12 rounded-2xl bg-[#D0E8B2] hover:bg-[#c2de9f] text-[#1A3700] shadow-lg shadow-black/20 flex items-center justify-center active:scale-95 transition-transform"
+          className="w-12 h-12 rounded-2xl bg-[#D0E8B2] hover:bg-[#c2de9f] text-[#1A3700] shadow-lg shadow-black/20 flex items-center justify-center cursor-pointer"
           title="نوشتن جزوه یا نکته جدید"
           aria-label="یادداشت جدید"
         >
           <Plus className="w-6 h-6 stroke-[2.5]" />
-        </button>
+        </motion.button>
       </div>
 
       {/* Categories Tab */}
@@ -247,6 +256,6 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
         </div>
         <span className="text-[10px] font-bold">فایل‌ها</span>
       </button>
-    </div>
+    </motion.div>
   );
 };

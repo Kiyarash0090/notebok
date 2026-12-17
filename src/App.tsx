@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { MotionConfig, AnimatePresence, motion } from 'motion/react';
 import {
   BookOpen,
   Star,
@@ -16,6 +17,10 @@ import {
   Presentation,
 } from 'lucide-react';
 import { Note, Category, ViewFilter, ThemeMode, ImportanceLevel } from './types';
+import { LottieAnimation } from './components/animations/LottieAnimation';
+import { AnimatedNumber } from './components/animations/AnimatedNumber';
+import { emptyNotesLottie, successCheckLottie } from './lib/lottieAnimations';
+import { animateCardsWave } from './lib/animeEffects';
 import { api } from './services/api';
 import { Navbar } from './components/Navbar';
 import { Sidebar } from './components/Sidebar';
@@ -189,10 +194,11 @@ export default function App() {
   }, [printNote]);
 
   // Toast notification state
-  const [toast, setToast] = useState<{ message: string; type?: 'success' | 'error' } | null>(null);
+  const [toast, setToast] = useState<{ message: string; type?: 'success' | 'error'; id: number } | null>(null);
+  const notesListRef = useRef<HTMLDivElement>(null);
 
   const showToast = (message: string, type: 'success' | 'error' = 'success') => {
-    setToast({ message, type });
+    setToast({ message, type, id: Date.now() });
     setTimeout(() => setToast(null), 3000);
   };
 
@@ -429,6 +435,11 @@ export default function App() {
     [filteredNotes, currentFilter]
   );
 
+  useEffect(() => {
+    if (isLoading || !notesListRef.current) return;
+    return animateCardsWave(notesListRef.current);
+  }, [currentFilter, selectedCategory, isLoading]);
+
   // Handlers for Notes
   const handleOpenCreateModal = () => {
     setEditingNote(null);
@@ -651,8 +662,8 @@ export default function App() {
   if (isLoading) return <LoadingScreen />;
 
   return (
-    <>
-    <div className="min-h-screen bg-[#FAF9F5] dark:bg-[#12140E] text-[#1A1C16] dark:text-[#E2E3DC] flex flex-col font-sans transition-colors selection:bg-[#D0E8B2] dark:selection:bg-[#324B10] anim-fade-in" dir="rtl">
+    <MotionConfig reducedMotion="user">
+    <div className="min-h-screen bg-[#FAF9F5] dark:bg-[#12140E] text-[#1A1C16] dark:text-[#E2E3DC] flex flex-col font-sans transition-colors selection:bg-[#D0E8B2] dark:selection:bg-[#324B10]" dir="rtl">
       {/* Top Navigation Bar */}
       <Navbar
         onToggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)}
@@ -732,7 +743,7 @@ export default function App() {
                   {currentViewTitle}
                 </h1>
                 <span className="text-xs text-[#5E6258] dark:text-[#8F9285]">
-                  ({filteredNotes.length} مورد)
+                  (<AnimatedNumber value={filteredNotes.length} /> مورد)
                 </span>
               </div>
 
@@ -840,22 +851,29 @@ export default function App() {
 
           {/* Empty State */}
           {!isLoading && filteredNotes.length === 0 && (
-            <div className="py-16 text-center flex flex-col items-center justify-center space-y-3">
-              <div className="w-16 h-16 rounded-full bg-[#D0E8B2]/20 dark:bg-[#324B10]/40 flex items-center justify-center text-[#4A6D22] dark:text-[#D0E8B2] mb-1">
-                <Inbox className="w-8 h-8" />
-              </div>
+            <motion.div
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+              className="py-12 text-center flex flex-col items-center justify-center space-y-2.5"
+            >
+              <LottieAnimation
+                animationData={emptyNotesLottie}
+                className="w-28 h-28"
+                ariaLabel="دفترچه خالی"
+              />
               <h3 className="font-bold text-sm sm:text-base text-[#1A1C16] dark:text-[#E2E3DC]">
                 هیچ یادداشتی در این بخش پیدا نشد
               </h3>
               <p className="text-xs text-[#5E6258] dark:text-[#8F9285] max-w-sm leading-relaxed">
                 می‌توانید با استفاده از دکمه شناور پایین صفحه، اولین جزوه یا نکته مهم خود را بنویسید.
               </p>
-            </div>
+            </motion.div>
           )}
 
           {/* Notes List */}
           {!isLoading && filteredNotes.length > 0 && (
-            <div className="space-y-6">
+            <div ref={notesListRef} className="space-y-6">
               {/* Pinned Notes Section */}
               {pinnedNotes.length > 0 && (
                 <div className="space-y-2">
@@ -864,7 +882,7 @@ export default function App() {
                     <span>سنجاق شده به بالا</span>
                   </div>
 
-                  <div className="flex flex-col space-y-3.5 max-w-4xl w-full mx-auto anim-fade-up">
+                  <div className="flex flex-col space-y-3.5 max-w-4xl w-full mx-auto">
                     {pinnedNotes.map((note) => (
                       <NoteCard
                         key={note.id}
@@ -897,7 +915,7 @@ export default function App() {
                     </div>
                   )}
 
-                  <div className="flex flex-col space-y-3.5 max-w-4xl w-full mx-auto anim-fade-up">
+                  <div className="flex flex-col space-y-3.5 max-w-4xl w-full mx-auto">
                     {otherNotes.map((note) => (
                       <NoteCard
                         key={note.id}
@@ -927,15 +945,18 @@ export default function App() {
 
       {/* Floating Action Button (Desktop & Mobile) */}
       {(currentFilter !== 'trash' && currentFilter !== 'archive') && (
-        <button
+        <motion.button
           type="button"
           onClick={handleOpenCreateModal}
-          className="fixed bottom-8 right-8 z-40 w-14 h-14 rounded-2xl bg-[#4A6D22] hover:bg-[#3d5a1c] text-white shadow-xl shadow-black/25 hidden lg:flex items-center justify-center active:scale-95 transition-transform"
+          whileHover={{ scale: 1.07 }}
+          whileTap={{ scale: 0.92 }}
+          transition={{ type: 'spring', stiffness: 420, damping: 24 }}
+          className="fixed bottom-8 right-8 z-40 w-14 h-14 rounded-2xl bg-[#4A6D22] hover:bg-[#3d5a1c] text-white shadow-xl shadow-black/25 hidden lg:flex items-center justify-center cursor-pointer"
           title="نوشتن جزوه جدید"
           aria-label="ایجاد یادداشت جدید"
         >
           <Plus className="w-6 h-6 stroke-[2.5]" />
-        </button>
+        </motion.button>
       )}
 
       {/* Floating Action Button on Mobile & Bottom Navigation */}
@@ -1051,20 +1072,35 @@ export default function App() {
       />
 
       {/* Toast Floating Notification */}
-      {toast && (
-        <div
-          className={`fixed bottom-[calc(6.25rem+env(safe-area-inset-bottom,0px))] lg:bottom-6 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-2rem)] px-5 py-2.5 rounded-full text-xs font-bold shadow-xl transition-all flex items-center gap-2 border ${
-            toast.type === 'error'
-              ? 'bg-[#5C1A1A] text-[#FFAB91] border-[#5C1A1A]'
-              : 'bg-[#1C1C17] text-[#E2E3DC] border-[#43493E]'
-          }`}
-        >
-          <Sparkles className="w-3.5 h-3.5 text-[#D0E8B2]" />
-          <span>{toast.message}</span>
-        </div>
-      )}
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            key={toast.id}
+            initial={{ opacity: 0, y: 20, scale: 0.94 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 14, scale: 0.95 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 28 }}
+            className={`fixed bottom-[calc(6.25rem+env(safe-area-inset-bottom,0px))] lg:bottom-6 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-2rem)] px-4 py-2 rounded-full text-xs font-bold shadow-xl flex items-center gap-2 border ${
+              toast.type === 'error'
+                ? 'bg-[#5C1A1A] text-[#FFAB91] border-[#5C1A1A]'
+                : 'bg-[#1C1C17] text-[#E2E3DC] border-[#43493E]'
+            }`}
+          >
+            {toast.type === 'error' ? (
+              <AlertCircle className="w-4 h-4 text-[#FFAB91] shrink-0" />
+            ) : (
+              <LottieAnimation
+                animationData={successCheckLottie}
+                loop={false}
+                className="w-5 h-5 shrink-0"
+              />
+            )}
+            <span>{toast.message}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
     {printNote && <PrintView note={printNote} />}
-    </>
+    </MotionConfig>
   );
 }

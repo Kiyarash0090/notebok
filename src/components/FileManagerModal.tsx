@@ -91,8 +91,10 @@ function classifyManagedFile(file: ManagedFile): 'pdf' | 'archive' | 'image' | '
     return 'archive';
   }
   if (IMAGE_EXTENSIONS.includes(ext) || mime.startsWith('image/')) return 'image';
-  if (VIDEO_EXTENSIONS.includes(ext) || mime.startsWith('video/')) return 'video';
-  if (AUDIO_EXTENSIONS.includes(ext) || mime.startsWith('audio/')) return 'audio';
+  if (mime.startsWith('audio/') || (ext === 'webm' && /^voice[-_]/i.test(file.name))) return 'audio';
+  if (mime.startsWith('video/')) return 'video';
+  if (VIDEO_EXTENSIONS.includes(ext)) return 'video';
+  if (AUDIO_EXTENSIONS.includes(ext)) return 'audio';
   if (OFFICE_EXTENSIONS.includes(ext) || MD_EXTENSIONS.includes(ext) || TXT_EXTENSIONS.includes(ext)) return 'doc';
   if (CODE_EXTENSIONS.includes(ext)) return 'code';
   return 'other';

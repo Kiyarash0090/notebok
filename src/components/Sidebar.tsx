@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   BookOpen,
   Star,
@@ -217,32 +218,48 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
 
         {/* Render child subcategories recursively if expanded */}
-        {hasChildren && isExpanded && (
-          <div className="space-y-0.5 relative pr-1 border-r border-[#E1E4D5]/70 dark:border-[#33382E] mr-3">
-            {node.children.map((childNode) => renderSidebarTreeItem(childNode))}
-          </div>
-        )}
+        <AnimatePresence initial={false}>
+          {hasChildren && isExpanded && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              className="space-y-0.5 relative pr-1 border-r border-[#E1E4D5]/70 dark:border-[#33382E] mr-3 overflow-hidden"
+            >
+              {node.children.map((childNode) => renderSidebarTreeItem(childNode))}
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
     );
   };
 
   return (
-    <>
-      {/* Backdrop (all sizes) */}
+    <AnimatePresence>
       {isOpen && (
-        <div
-          className="fixed inset-0 z-[45] bg-black/50 backdrop-blur-xs transition-opacity anim-fade-in"
-          onClick={onClose}
-        />
-      )}
+        <>
+          {/* Backdrop (all sizes) */}
+          <motion.div
+            key="sidebar-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            className="fixed inset-0 z-[45] bg-black/50 backdrop-blur-xs"
+            onClick={onClose}
+          />
 
-      {/* Drawer */}
-      <aside
-        id="app-sidebar"
-        className={`fixed top-16 bottom-0 right-0 z-50 w-72 bg-[#F5F6EE] dark:bg-[#1C1C17] border-l border-[#E1E4D5] dark:border-[#43493E] pt-3 pb-6 flex flex-col justify-between transition-transform duration-300 ease-in-out ${
-          isOpen ? 'translate-x-0 shadow-2xl' : 'translate-x-full'
-        }`}
-      >
+          {/* Drawer */}
+          <motion.aside
+            key="sidebar-drawer"
+            id="app-sidebar"
+            initial={{ x: '100%' }}
+            animate={{ x: 0 }}
+            exit={{ x: '100%' }}
+            transition={{ type: 'spring', stiffness: 360, damping: 34 }}
+            className="fixed top-16 bottom-0 right-0 z-50 w-72 bg-[#F5F6EE] dark:bg-[#1C1C17] border-l border-[#E1E4D5] dark:border-[#43493E] pt-3 pb-6 flex flex-col justify-between shadow-2xl"
+          >
         <div className="flex-1 overflow-y-auto px-2 space-y-5">
           {/* Header */}
           <div className="flex items-center justify-between px-3 py-1.5 border-b border-[#E1E4D5] dark:border-[#43493E] pb-3 mb-2">
@@ -463,7 +480,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
           <div>نسخه ۲.۰ | هماهنگ با تم Natural Tones</div>
         </div>
-      </aside>
-    </>
+          </motion.aside>
+        </>
+      )}
+    </AnimatePresence>
   );
 };

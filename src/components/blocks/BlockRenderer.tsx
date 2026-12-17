@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { CheckSquare, ListChecks, Square } from 'lucide-react';
 import { NoteAttachment, NoteBlock } from '../../types';
-import { CALLOUT_STYLES, flattenBranchTexts, groupBlocksForRender, isImageMediaBlock, resolveMediaAttachment } from '../../lib/blocks';
+import { CALLOUT_STYLES, flattenBranchTexts, groupBlocksForRender, isImageMediaBlock, isResizableMediaBlock, resolveMediaAttachment } from '../../lib/blocks';
 import { TABLE_COLOR_MAP } from '../../constants';
 import { MathRenderer } from '../MathRenderer';
 import { InlineText } from './InlineText';
@@ -454,8 +454,8 @@ export const BlockRenderer: React.FC<BlockRendererProps> = ({
   };
 
   const renderMediaRow = (rowBlocks: NoteBlock[]) => {
-    const isSingleImage = rowBlocks.length === 1 && isImageMediaBlock(rowBlocks[0], attachmentMap);
-    const singleAlign = isSingleImage
+    const isSingleMedia = rowBlocks.length === 1 && isResizableMediaBlock(rowBlocks[0], attachmentMap);
+    const singleAlign = isSingleMedia
       ? rowBlocks[0].align === 'start'
         ? 'justify-start'
         : rowBlocks[0].align === 'end'
@@ -472,9 +472,10 @@ export const BlockRenderer: React.FC<BlockRendererProps> = ({
           const isMatched = Boolean(searchQuery && blockMatchesQuery(block, searchQuery));
           const isActiveMatch = Boolean(searchQuery && activeMatchBlockId === block.id);
 
-          if (isImageMediaBlock(block, attachmentMap)) {
+          if (isResizableMediaBlock(block, attachmentMap)) {
             const attachment = resolveMediaAttachment(block, attachmentMap);
             if (!attachment) return null;
+            const isImg = isImageMediaBlock(block, attachmentMap);
             const pct = Math.min(100, Math.max(15, block.width || 100));
             return (
               <div
@@ -496,7 +497,7 @@ export const BlockRenderer: React.FC<BlockRendererProps> = ({
                 <MediaFrame
                   attachment={attachment}
                   caption={block.caption}
-                  onZoom={setZoomed}
+                  onZoom={isImg ? setZoomed : undefined}
                   compact={compact}
                   fillContainer
                 />

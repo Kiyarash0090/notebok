@@ -1,4 +1,5 @@
 import React from 'react';
+import { motion } from 'motion/react';
 import {
   UploadCloud,
   CheckCircle2,
@@ -13,6 +14,8 @@ import {
   Loader2,
 } from 'lucide-react';
 import { BatchUploadProgress } from '../lib/media';
+import { LottieAnimation } from './animations/LottieAnimation';
+import { successCheckLottie } from '../lib/lottieAnimations';
 
 interface UploadProgressBarProps {
   progress: BatchUploadProgress | null;
@@ -22,15 +25,19 @@ interface UploadProgressBarProps {
 }
 
 const getFileIcon = (fileName: string) => {
-  const ext = fileName.split('.').pop()?.toLowerCase() || '';
+  const lower = fileName.toLowerCase();
+  const ext = lower.split('.').pop() || '';
   if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg'].includes(ext)) {
     return <ImageIcon className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />;
   }
+  if (
+    ['mp3', 'wav', 'ogg', 'm4a', 'weba', 'aac', 'opus'].includes(ext) ||
+    (ext === 'webm' && /^voice[-_]/.test(lower))
+  ) {
+    return <Music className="w-4 h-4 text-amber-600 dark:text-amber-400" />;
+  }
   if (['mp4', 'webm', 'mov', 'mkv'].includes(ext)) {
     return <Film className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />;
-  }
-  if (['mp3', 'wav', 'ogg', 'm4a', 'aac'].includes(ext)) {
-    return <Music className="w-4 h-4 text-amber-600 dark:text-amber-400" />;
   }
   if (['xls', 'xlsx', 'csv'].includes(ext)) {
     return <FileSpreadsheet className="w-4 h-4 text-teal-600 dark:text-teal-400" />;
@@ -71,9 +78,13 @@ export const UploadProgressBar: React.FC<UploadProgressBarProps> = ({
   })();
 
   return (
-    <div
+    <motion.div
       id="upload-progress-container"
-      className={`fixed bottom-4 sm:bottom-6 right-3 sm:right-6 left-3 sm:left-auto z-[90] sm:w-96 max-w-full bg-white/95 dark:bg-[#1E201A]/95 backdrop-blur-md rounded-2xl p-3.5 shadow-2xl border border-[#E1E4D5] dark:border-[#43493E] animate-in slide-in-from-bottom-5 duration-300 transition-all ${className}`}
+      initial={{ opacity: 0, y: 20, scale: 0.96 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: 16, scale: 0.96 }}
+      transition={{ type: 'spring', stiffness: 400, damping: 28 }}
+      className={`fixed bottom-4 sm:bottom-6 right-3 sm:right-6 left-3 sm:left-auto z-[90] sm:w-96 max-w-full bg-white/95 dark:bg-[#1E201A]/95 backdrop-blur-md rounded-2xl p-3.5 shadow-2xl border border-[#E1E4D5] dark:border-[#43493E] transition-colors ${className}`}
       dir="rtl"
     >
       {/* Header with Title and Cancel/Dismiss button */}
@@ -89,7 +100,7 @@ export const UploadProgressBar: React.FC<UploadProgressBarProps> = ({
             }`}
           >
             {isDone ? (
-              <CheckCircle2 className="w-4 h-4" />
+              <LottieAnimation animationData={successCheckLottie} loop={false} className="w-6 h-6" />
             ) : isError ? (
               <AlertCircle className="w-4 h-4" />
             ) : (
@@ -171,6 +182,6 @@ export const UploadProgressBar: React.FC<UploadProgressBarProps> = ({
           </span>
         )}
       </div>
-    </div>
+    </motion.div>
   );
 };

@@ -127,7 +127,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({ src, initialMuted = fa
       ref={wrapRef}
       onMouseMove={reveal}
       onTouchStart={reveal}
-      className="relative group/video overflow-hidden rounded-2xl border border-[#E1E4D5] dark:border-[#43493E] bg-black select-none"
+      className="@container relative group/video overflow-hidden rounded-2xl border border-[#E1E4D5] dark:border-[#43493E] bg-black select-none"
     >
       <video
         ref={videoRef}
@@ -149,18 +149,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({ src, initialMuted = fa
             e.stopPropagation();
             togglePlay();
           }}
-          className="absolute inset-0 m-auto w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-black/60 backdrop-blur-xs text-white flex items-center justify-center hover:bg-black/80 active:scale-95 transition-all shadow-lg"
+          className="absolute inset-0 m-auto w-11 h-11 @[260px]:w-14 @[260px]:h-14 rounded-full bg-black/60 backdrop-blur-xs text-white flex items-center justify-center hover:bg-black/80 active:scale-95 transition-all shadow-lg cursor-pointer"
           title="پخش"
         >
-          <Play className="w-6 h-6 sm:w-7 sm:h-7 ml-0.5 fill-white" />
+          <Play className="w-5 h-5 @[260px]:w-6 @[260px]:h-6 ml-0.5 fill-white" />
         </button>
       )}
 
       {/* Bottom control bar */}
       <div
         onClick={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
         onMouseEnter={reveal}
-        className={`absolute inset-x-0 bottom-0 px-2.5 pt-8 pb-2 bg-gradient-to-t from-black/90 via-black/60 to-transparent flex items-center gap-1.5 sm:gap-2 transition-opacity duration-200 ${
+        className={`absolute inset-x-0 bottom-0 px-2 @[280px]:px-2.5 pt-8 pb-1.5 @[280px]:pb-2 bg-gradient-to-t from-black/90 via-black/60 to-transparent flex items-center gap-1 @[280px]:gap-2 transition-opacity duration-200 ${
           controlsVisible || !playing ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
         }`}
       >
@@ -170,36 +171,36 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({ src, initialMuted = fa
             e.stopPropagation();
             togglePlay();
           }}
-          className="p-1.5 sm:p-2 rounded-xl text-white hover:bg-white/20 active:scale-95 transition-all"
+          className="p-1.5 rounded-xl text-white hover:bg-white/20 active:scale-95 transition-all cursor-pointer"
           title={playing ? 'توقف' : 'پخش'}
         >
           {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 fill-white" />}
         </button>
 
         {/* Responsive Seek bar with touch & mouse scrub */}
-        <div 
+        <div
           onClick={seek}
           onTouchStart={handleTouchSeek}
           onTouchMove={handleTouchSeek}
-          className="flex-1 h-7 flex items-center cursor-pointer px-1 group/seek"
+          className="flex-1 min-w-[40px] h-7 flex items-center cursor-pointer px-1 group/seek"
         >
           <div className="relative w-full h-1.5 rounded-full bg-white/30 group-hover/seek:h-2 transition-all">
             <div className="absolute left-0 top-0 bottom-0 rounded-full bg-[#D0E8B2]" style={{ width: `${progress}%` }} />
-            <div 
+            <div
               className="absolute top-1/2 -translate-y-1/2 w-3 h-3 bg-white rounded-full shadow-md transform -translate-x-1/2 opacity-90 group-hover/seek:scale-125 transition-transform"
               style={{ left: `${progress}%` }}
             />
           </div>
         </div>
 
-        <span dir="ltr" className="text-[10px] sm:text-xs text-white/90 font-mono tabular-nums shrink-0">
-          {fmt(current)} / {fmt(duration)}
+        <span dir="ltr" className="hidden @[230px]:inline text-[10px] @[320px]:text-xs text-white/90 font-mono tabular-nums shrink-0">
+          {fmt(current)}<span className="hidden @[300px]:inline"> / {fmt(duration)}</span>
         </span>
 
         <button
           type="button"
           onClick={toggleMute}
-          className="p-1.5 sm:p-2 rounded-xl text-white hover:bg-white/20 active:scale-95 transition-all"
+          className="p-1.5 rounded-xl text-white hover:bg-white/20 active:scale-95 transition-all cursor-pointer"
           title={muted ? 'روشن کردن صدا' : 'بی‌صدا'}
         >
           {muted ? <VolumeX className="w-4 h-4 text-red-400" /> : <Volume2 className="w-4 h-4" />}
@@ -208,7 +209,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({ src, initialMuted = fa
         <button
           type="button"
           onClick={toggleFullscreen}
-          className="p-1.5 sm:p-2 rounded-xl text-white hover:bg-white/20 active:scale-95 transition-all"
+          className="hidden @[210px]:inline-flex p-1.5 rounded-xl text-white hover:bg-white/20 active:scale-95 transition-all cursor-pointer"
           title="تمام‌صفحه"
         >
           <Maximize2 className="w-4 h-4" />

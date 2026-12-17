@@ -112,7 +112,17 @@ export const MediaFrame: React.FC<MediaFrameProps> = ({
   };
 
   const displayUrl = attachment.localPreviewUrl || attachment.url;
-  const isImageAttachment = attachment.type === 'image' || (attachment.type === 'document' && isHeicFile(attachment));
+  const lowerMime = (attachment.mimeType || '').toLowerCase();
+  const lowerName = (attachment.name || '').toLowerCase();
+  const effectiveType =
+    attachment.type !== 'audio' &&
+    (lowerMime.startsWith('audio/') ||
+      lowerName.endsWith('.weba') ||
+      (/^voice[-_]/.test(lowerName) && lowerName.endsWith('.webm')))
+      ? 'audio'
+      : attachment.type;
+  const isImageAttachment =
+    effectiveType === 'image' || (effectiveType === 'document' && isHeicFile(attachment));
 
   const body = () => {
     if (isImageAttachment) {
@@ -160,7 +170,7 @@ export const MediaFrame: React.FC<MediaFrameProps> = ({
       );
     }
 
-    if (attachment.type === 'video') {
+    if (effectiveType === 'video') {
       return (
         <VideoPlayer
           src={displayUrl}
@@ -170,7 +180,7 @@ export const MediaFrame: React.FC<MediaFrameProps> = ({
       );
     }
 
-    if (attachment.type === 'audio') {
+    if (effectiveType === 'audio') {
       return (
         <AudioPlayer
           src={displayUrl}
@@ -187,30 +197,31 @@ export const MediaFrame: React.FC<MediaFrameProps> = ({
 
     return (
       <div
-        className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 sm:p-3 rounded-2xl bg-white dark:bg-[#1C1C17] border border-[#E1E4D5] dark:border-[#43493E] transition-all hover:border-[#D0E8B2] dark:hover:border-[#3D522C] group/doc ${
-          compact ? 'p-2 sm:p-2' : 'p-3.5 sm:p-3'
+        className={`@container flex flex-col @[320px]:flex-row @[320px]:items-center justify-between gap-2.5 @[320px]:gap-3 rounded-2xl bg-white dark:bg-[#1C1C17] border border-[#E1E4D5] dark:border-[#43493E] transition-all hover:border-[#D0E8B2] dark:hover:border-[#3D522C] group/doc ${
+          compact ? 'p-2' : 'p-3'
         }`}
       >
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <div
             className={`${
-              compact ? 'w-8 h-8 rounded-xl' : 'w-10 h-10 rounded-2xl'
+              compact ? 'w-8 h-8 rounded-xl' : 'w-9 h-9 @[320px]:w-10 @[320px]:h-10 rounded-xl @[320px]:rounded-2xl'
             } shrink-0 ${docInfo.iconBg} flex items-center justify-center transition-transform group-hover/doc:scale-105`}
           >
-            <DocIcon className={compact ? 'w-4 h-4' : 'w-5 h-5'} />
+            <DocIcon className={compact ? 'w-4 h-4' : 'w-4 h-4 @[320px]:w-5 @[320px]:h-5'} />
           </div>
           <div className="min-w-0 flex-1">
             <div
               className={`font-bold truncate text-[#1A1C16] dark:text-[#E2E3DC] ${
-                compact ? 'text-[11px]' : 'text-xs sm:text-sm'
+                compact ? 'text-[11px]' : 'text-xs @[320px]:text-sm'
               }`}
+              title={attachment.name}
             >
               {attachment.name}
             </div>
             <div
               className={`text-[#5E6258] dark:text-[#8F9285] ${
-                compact ? 'text-[9px]' : 'text-[10px] sm:text-xs'
-              } flex items-center gap-2`}
+                compact ? 'text-[9px]' : 'text-[10px] @[320px]:text-xs'
+              } flex items-center gap-1.5 flex-wrap`}
             >
               <span>{docInfo.label}</span>
               {attachment.size ? (
@@ -224,36 +235,41 @@ export const MediaFrame: React.FC<MediaFrameProps> = ({
         </div>
 
         {/* Action Buttons */}
-        <div className="flex items-center justify-end gap-2 shrink-0 pt-1 sm:pt-0 border-t sm:border-t-0 border-[#E1E4D5]/40 dark:border-[#43493E]/40" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="flex items-center justify-end gap-1.5 @[320px]:gap-2 shrink-0 pt-2 @[320px]:pt-0 border-t @[320px]:border-t-0 border-[#E1E4D5]/50 dark:border-[#43493E]/50 flex-wrap"
+          onClick={(e) => e.stopPropagation()}
+        >
           {/* If non-office viewable file (PDF, TXT, CODE, MD), show Open viewer button */}
           {!isOfficeFile(attachment.name) && isViewableDocument(attachment.name) && (
             <button
               type="button"
               onClick={() => openDocument(attachment)}
-              className={`flex items-center justify-center gap-1.5 font-bold bg-[#4A6D22] text-white hover:bg-[#3B571B] active:scale-95 transition-all shadow-2xs ${
+              onPointerDown={(e) => e.stopPropagation()}
+              className={`flex items-center justify-center gap-1.5 font-bold bg-[#4A6D22] text-white hover:bg-[#3B571B] active:scale-95 transition-all shadow-2xs cursor-pointer ${
                 compact
-                  ? 'px-3 py-1.5 rounded-xl text-[11px]'
-                  : 'px-3.5 py-2 sm:px-3 sm:py-1.5 rounded-xl text-xs sm:text-[11px]'
+                  ? 'px-2.5 py-1.5 rounded-xl text-[11px]'
+                  : 'px-3 py-1.5 rounded-xl text-[11px]'
               }`}
               title="مشاهده در پلیر اختصاصی برنامه"
             >
-              <Eye className={compact ? 'w-3.5 h-3.5' : 'w-4 h-4 sm:w-3.5 sm:h-3.5'} />
+              <Eye className="w-3.5 h-3.5" />
               <span>مشاهده</span>
             </button>
           )}
 
-          {/* Direct Download button (ALWAYS present, and the ONLY button for Office files) */}
+          {/* Direct Download button */}
           <a
             href={attachment.url}
             download={attachment.name}
+            onPointerDown={(e) => e.stopPropagation()}
             className={`flex items-center justify-center gap-1.5 font-bold bg-white dark:bg-[#2E3128] hover:bg-[#D0E8B2] hover:text-[#1A3700] active:scale-95 border border-[#E1E4D5] dark:border-[#43493E] text-[#4A6D22] dark:text-[#D0E8B2] transition-all shadow-2xs ${
               compact
-                ? 'px-3 py-1.5 rounded-xl text-[11px]'
-                : 'px-3.5 py-2 sm:px-3 sm:py-1.5 rounded-xl text-xs sm:text-[11px]'
+                ? 'px-2.5 py-1.5 rounded-xl text-[11px]'
+                : 'px-3 py-1.5 rounded-xl text-[11px]'
             }`}
             title="دانلود مستقیم فایل"
           >
-            <Download className={compact ? 'w-3.5 h-3.5' : 'w-4 h-4 sm:w-3.5 sm:h-3.5'} />
+            <Download className="w-3.5 h-3.5" />
             <span>دانلود</span>
           </a>
         </div>

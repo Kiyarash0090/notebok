@@ -92,6 +92,7 @@ const BRANCH_DIAGRAM_PRESETS: BranchPresetItem[] = [
 interface NoteSymbolKeyboardProps {
   isOpen: boolean;
   onClose: () => void;
+  onSwitchToSystemKeyboard?: () => void;
   onInsertSymbol: (symbol: NoteSymbol) => void;
   onInsertBranchPreset?: (preset: BranchPresetKind) => void;
   onSpace: () => void;
@@ -102,6 +103,7 @@ interface NoteSymbolKeyboardProps {
 export const NoteSymbolKeyboard: React.FC<NoteSymbolKeyboardProps> = ({
   isOpen,
   onClose,
+  onSwitchToSystemKeyboard,
   onInsertSymbol,
   onInsertBranchPreset,
   onSpace,
@@ -194,7 +196,16 @@ export const NoteSymbolKeyboard: React.FC<NoteSymbolKeyboardProps> = ({
     return [];
   }, [search, activeTab, onInsertBranchPreset]);
 
+  const dismissSearchIme = () => {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active.getAttribute('data-keyboard-search') === 'true') {
+      active.blur();
+      (navigator as unknown as { virtualKeyboard?: { hide?: () => void } }).virtualKeyboard?.hide?.();
+    }
+  };
+
   const handleTapSymbol = (sym: NoteSymbol) => {
+    dismissSearchIme();
     setPreviewSymbol(sym);
     setRecentChars((prev) => {
       const next = [sym.char, ...prev.filter((c) => c !== sym.char)].slice(0, MAX_RECENT);
@@ -215,6 +226,11 @@ export const NoteSymbolKeyboard: React.FC<NoteSymbolKeyboardProps> = ({
       data-symbol-keyboard="true"
       data-toolbar="symbol-keyboard"
       dir="rtl"
+      onPointerDown={(e) => {
+        if ((e.target as HTMLElement).tagName !== 'INPUT') {
+          e.preventDefault();
+        }
+      }}
       onMouseDown={(e) => {
         if ((e.target as HTMLElement).tagName !== 'INPUT') {
           e.preventDefault();
@@ -222,7 +238,7 @@ export const NoteSymbolKeyboard: React.FC<NoteSymbolKeyboardProps> = ({
       }}
       className="shrink-0 z-40 border-t border-[#D0E8B2] dark:border-[#3D522C] bg-[#F5F6EE]/98 dark:bg-[#171913]/98 backdrop-blur-md shadow-[0_-10px_30px_-12px_rgba(0,0,0,0.18)] select-none anim-fade-in"
     >
-      <div className="max-w-3xl mx-auto px-2.5 sm:px-4 pt-2 pb-2.5 space-y-2">
+      <div className="max-w-3xl mx-auto px-2.5 sm:px-4 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] space-y-2">
         {/* Header: Title + active symbol description + search + close */}
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#4A6D22] dark:text-[#D0E8B2] shrink-0">
@@ -243,8 +259,16 @@ export const NoteSymbolKeyboard: React.FC<NoteSymbolKeyboardProps> = ({
             <input
               type="text"
               data-keyboard-search="true"
+              data-allow-native-keyboard="true"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  e.currentTarget.blur();
+                  (navigator as unknown as { virtualKeyboard?: { hide?: () => void } }).virtualKeyboard?.hide?.();
+                }
+              }}
               placeholder="جستجوی نماد (مثلاً فلش، آکولاد، شاخه...)"
               className="w-full bg-transparent text-[11px] text-[#1A1C16] dark:text-[#E2E3DC] placeholder:text-[#8F9285] outline-none"
             />
@@ -260,11 +284,24 @@ export const NoteSymbolKeyboard: React.FC<NoteSymbolKeyboardProps> = ({
             )}
           </div>
 
+          {onSwitchToSystemKeyboard && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onSwitchToSystemKeyboard}
+              className="h-7 px-2 rounded-xl bg-[#EDEEEB] dark:bg-[#1C1C17] hover:bg-[#D0E8B2]/70 dark:hover:bg-[#324B10]/70 text-[#4A6D22] dark:text-[#D0E8B2] text-[10px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer shrink-0"
+              title="بازگشت به کیبورد اصلی گوشی"
+            >
+              <Keyboard className="w-3.5 h-3.5" />
+              <span>کیبورد گوشی</span>
+            </button>
+          )}
+
           <button
             type="button"
             onMouseDown={(e) => e.preventDefault()}
             onClick={onClose}
-            className="w-7 h-7 rounded-xl bg-[#EDEEEB] dark:bg-[#1C1C17] hover:bg-black/10 dark:hover:bg-white/10 text-[#5E6258] dark:text-[#8F9285] flex items-center justify-center transition-colors cursor-pointer"
+            className="w-7 h-7 rounded-xl bg-[#EDEEEB] dark:bg-[#1C1C17] hover:bg-black/10 dark:hover:bg-white/10 text-[#5E6258] dark:text-[#8F9285] flex items-center justify-center transition-colors cursor-pointer shrink-0"
             title="بستن کیبورد نمادها"
           >
             <X className="w-4 h-4" />
@@ -362,7 +399,10 @@ export const NoteSymbolKeyboard: React.FC<NoteSymbolKeyboardProps> = ({
           <button
             type="button"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={onNewline}
+            onClick={() => {
+              dismissSearchIme();
+              onNewline();
+            }}
             className="h-8 px-3 rounded-xl bg-[#EDEEEB] dark:bg-[#1C1C17] hover:bg-[#D0E8B2]/70 dark:hover:bg-[#324B10]/70 border border-[#E1E4D5] dark:border-[#43493E] text-[11px] font-bold text-[#3F4A35] dark:text-[#BCC2B2] flex items-center justify-center gap-1.5 shadow-[0_1.5px_0_rgba(0,0,0,0.07)] active:translate-y-[1px] transition-all cursor-pointer shrink-0"
             title="خط جدید"
           >
@@ -373,7 +413,10 @@ export const NoteSymbolKeyboard: React.FC<NoteSymbolKeyboardProps> = ({
           <button
             type="button"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={onSpace}
+            onClick={() => {
+              dismissSearchIme();
+              onSpace();
+            }}
             className="flex-1 h-8 rounded-xl bg-white dark:bg-[#23261F] hover:bg-[#D0E8B2]/45 dark:hover:bg-[#324B10]/55 border border-[#E1E4D5] dark:border-[#3A4035] text-[11px] font-bold text-[#5E6258] dark:text-[#8F9285] flex items-center justify-center gap-1.5 shadow-[0_1.5px_0_rgba(0,0,0,0.07)] active:translate-y-[1px] transition-all cursor-pointer"
             title="درج فاصله"
           >
@@ -384,7 +427,10 @@ export const NoteSymbolKeyboard: React.FC<NoteSymbolKeyboardProps> = ({
           <button
             type="button"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={onBackspace}
+            onClick={() => {
+              dismissSearchIme();
+              onBackspace();
+            }}
             className="h-8 px-3 rounded-xl bg-[#EDEEEB] dark:bg-[#1C1C17] hover:bg-[#FCEAE8] dark:hover:bg-[#3B2526] border border-[#E1E4D5] dark:border-[#43493E] text-[11px] font-bold text-[#3F4A35] dark:text-[#BCC2B2] hover:text-[#A64D3B] dark:hover:text-[#FFBDB0] flex items-center justify-center gap-1.5 shadow-[0_1.5px_0_rgba(0,0,0,0.07)] active:translate-y-[1px] transition-all cursor-pointer shrink-0"
             title="پاک کردن کاراکتر قبلی"
           >

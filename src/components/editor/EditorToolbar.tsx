@@ -311,6 +311,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
           <div className={groupClass}>
             <button
               type="button"
+              onPointerDown={(e) => e.preventDefault()}
               onMouseDown={(e) => e.preventDefault()}
               onClick={onToggleSymbolKeyboard}
               aria-pressed={symbolKeyboardOpen}

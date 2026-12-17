@@ -120,6 +120,7 @@ const renderEmphasis = (text: string, kp: string, isPrint = false, highlightQuer
         );
       }
       if (marker === '==') {
+        if (!inner.replace(/\u200B/g, '')) return () => null;
         return (key) => (
           <mark
             key={key}
@@ -280,30 +281,32 @@ export const InlineText: React.FC<InlineTextProps> = ({
           const markMatch = token.match(/^<mark(?:\s+data-color="([a-z]+)")?>([\s\S]*?)<\/mark>$/i);
           const colorCfg = getHighlightColorConfig(markMatch?.[1]);
           const inner = markMatch?.[2] || '';
-          out.push({
-            key: elKey,
-            node: (
-              <mark
-                key={elKey}
-                className={
-                  isPrint
-                    ? 'px-1 py-0.5 rounded font-semibold border'
-                    : colorCfg.className
-                }
-                style={{
-                  backgroundColor: isPrint ? colorCfg.printBg : undefined,
-                  color: isPrint ? colorCfg.printText : undefined,
-                  borderColor: isPrint ? colorCfg.printBorder : undefined,
-                  WebkitPrintColorAdjust: 'exact',
-                  printColorAdjust: 'exact',
-                }}
-                data-mark="highlight"
-                data-color={colorCfg.id}
-              >
-                {renderEmphasis(inner, elKey, isPrint, highlightQuery)}
-              </mark>
-            ),
-          });
+          if (inner.replace(/\u200B/g, '')) {
+            out.push({
+              key: elKey,
+              node: (
+                <mark
+                  key={elKey}
+                  className={
+                    isPrint
+                      ? 'px-1 py-0.5 rounded font-semibold border'
+                      : colorCfg.className
+                  }
+                  style={{
+                    backgroundColor: isPrint ? colorCfg.printBg : undefined,
+                    color: isPrint ? colorCfg.printText : undefined,
+                    borderColor: isPrint ? colorCfg.printBorder : undefined,
+                    WebkitPrintColorAdjust: 'exact',
+                    printColorAdjust: 'exact',
+                  }}
+                  data-mark="highlight"
+                  data-color={colorCfg.id}
+                >
+                  {renderEmphasis(inner, elKey, isPrint, highlightQuery)}
+                </mark>
+              ),
+            });
+          }
         } else if (token.startsWith('<code>')) {
           const elKey = `hc${lineIdx}-${tokenIdx}`;
           const inner = token.replace(/^<code>|<\/code>$/gi, '');

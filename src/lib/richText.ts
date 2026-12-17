@@ -185,6 +185,7 @@ function renderEmphasisHtml(text: string): string {
         return `<del class="${RICH_MARK_CLASSES.strike}">${innerHtml}</del>`;
       }
       if (marker === '==') {
+        if (!inner.replace(/\u200B/g, '')) return '';
         return `<mark data-mark="highlight" data-color="yellow" class="${HIGHLIGHT_COLORS.yellow.className}">${innerHtml}</mark>`;
       }
       if (marker === '__') {
@@ -254,8 +255,10 @@ function renderInlineLineHtml(line: string, renderMath: boolean): string {
       const markMatch = token.match(/^<mark(?:\s+data-color="([a-z]+)")?>([\s\S]*?)<\/mark>$/i);
       const colorId = getHighlightColorConfig(markMatch?.[1]).id;
       const inner = markMatch?.[2] || '';
-      const colorCfg = HIGHLIGHT_COLORS[colorId];
-      out += `<mark data-mark="highlight" data-color="${colorId}" class="${colorCfg.className}">${renderEmphasisHtml(inner)}</mark>`;
+      if (inner.replace(/\u200B/g, '')) {
+        const colorCfg = HIGHLIGHT_COLORS[colorId];
+        out += `<mark data-mark="highlight" data-color="${colorId}" class="${colorCfg.className}">${renderEmphasisHtml(inner)}</mark>`;
+      }
     } else if (token.startsWith('<code>')) {
       const inner = token.replace(/^<code>|<\/code>$/gi, '');
       out += `<code data-mark="code" class="${RICH_MARK_CLASSES.code}">${escapeHtml(inner)}</code>`;

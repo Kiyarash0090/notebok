@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   Menu,
   Search,
@@ -18,6 +19,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { ThemeMode } from '../types';
+import { AnimatedNumber } from './animations/AnimatedNumber';
 
 interface NavbarProps {
   onToggleSidebar: () => void;
@@ -151,48 +153,68 @@ export const Navbar: React.FC<NavbarProps> = ({
         {/* Left Section: Actions (in RTL, Left is the end) */}
         <div className="flex items-center gap-1 sm:gap-2 shrink-0 relative" ref={userMenuRef}>
           {/* Theme Toggle (Dark / Light) */}
-          <button
+          <motion.button
             id="btn-toggle-theme"
+            whileTap={{ scale: 0.9 }}
             onClick={onToggleTheme}
-            className="p-2 rounded-2xl hover:bg-[#E8ECE0] dark:hover:bg-[#23261F] text-[#43493E] dark:text-[#E2E3DC] transition-colors"
+            className="p-2 rounded-2xl hover:bg-[#E8ECE0] dark:hover:bg-[#23261F] text-[#43493E] dark:text-[#E2E3DC] transition-colors cursor-pointer"
             title={theme === 'dark' ? 'حالت روز' : 'حالت شب'}
             aria-label="تغییر تم"
           >
-            {theme === 'dark' ? (
-              <Sun className="w-5 h-5 text-[#FFE086]" />
-            ) : (
-              <Moon className="w-5 h-5 text-[#43493E]" />
-            )}
-          </button>
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.span
+                key={theme}
+                initial={{ rotate: -45, scale: 0.75, opacity: 0 }}
+                animate={{ rotate: 0, scale: 1, opacity: 1 }}
+                exit={{ rotate: 45, scale: 0.75, opacity: 0 }}
+                transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                className="flex items-center justify-center"
+              >
+                {theme === 'dark' ? (
+                  <Sun className="w-5 h-5 text-[#FFE086]" />
+                ) : (
+                  <Moon className="w-5 h-5 text-[#43493E]" />
+                )}
+              </motion.span>
+            </AnimatePresence>
+          </motion.button>
 
           {/* Natural Tones User Avatar Button */}
-          <button
+          <motion.button
             id="btn-user-avatar"
             type="button"
+            whileTap={{ scale: 0.92 }}
             onClick={() => setShowUserMenu(!showUserMenu)}
-            className="w-9 h-9 rounded-2xl bg-[#D0E8B2] hover:bg-[#c2dea0] text-[#1A3700] text-xs font-bold flex items-center justify-center select-none shadow-xs border border-[#43493E]/20 transition-transform active:scale-95 focus:outline-none focus:ring-2 focus:ring-[#D0E8B2]"
+            className="w-9 h-9 rounded-2xl bg-[#D0E8B2] hover:bg-[#c2dea0] text-[#1A3700] text-xs font-bold flex items-center justify-center select-none shadow-xs border border-[#43493E]/20 focus:outline-none focus:ring-2 focus:ring-[#D0E8B2] cursor-pointer"
             title="حساب کاربری و تنظیمات پشتیبان‌گیری"
             aria-label="پروفایل و تنظیمات"
           >
             {avatarChar}
-          </button>
+          </motion.button>
 
           {/* User Profile / Quick Actions Dropdown */}
-          {showUserMenu && (
-            <div className="absolute top-full left-0 mt-2 z-50 bg-white dark:bg-[#1C1C17] rounded-2xl shadow-xl border border-[#E1E4D5] dark:border-[#43493E] p-3 w-64 animate-in fade-in zoom-in-95 duration-150">
-              <div className="flex items-center gap-3 pb-3 border-b border-[#E1E4D5] dark:border-[#43493E]">
-                <div className="w-10 h-10 rounded-2xl bg-[#D0E8B2] text-[#1A3700] font-bold text-sm flex items-center justify-center shadow-xs shrink-0">
-                  {avatarChar}
+          <AnimatePresence>
+            {showUserMenu && (
+              <motion.div
+                initial={{ opacity: 0, scale: 0.94, y: -6 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.94, y: -6 }}
+                transition={{ type: 'spring', stiffness: 420, damping: 28 }}
+                className="absolute top-full left-0 mt-2 z-50 bg-white dark:bg-[#1C1C17] rounded-2xl shadow-xl border border-[#E1E4D5] dark:border-[#43493E] p-3 w-64 origin-top-left"
+              >
+                <div className="flex items-center gap-3 pb-3 border-b border-[#E1E4D5] dark:border-[#43493E]">
+                  <div className="w-10 h-10 rounded-2xl bg-[#D0E8B2] text-[#1A3700] font-bold text-sm flex items-center justify-center shadow-xs shrink-0">
+                    {avatarChar}
+                  </div>
+                  <div className="flex flex-col min-w-0">
+                    <span className="font-bold text-xs text-[#1A1C16] dark:text-[#E2E3DC] truncate" dir="auto">
+                      {displayName}
+                    </span>
+                    <span className="text-[11px] text-[#5E6258] dark:text-[#8F9285]">
+                      <AnimatedNumber value={notesCount} /> یادداشت ذخیره‌شده
+                    </span>
+                  </div>
                 </div>
-                <div className="flex flex-col min-w-0">
-                  <span className="font-bold text-xs text-[#1A1C16] dark:text-[#E2E3DC] truncate" dir="auto">
-                    {displayName}
-                  </span>
-                  <span className="text-[11px] text-[#5E6258] dark:text-[#8F9285]">
-                    {notesCount} یادداشت ذخیره‌شده
-                  </span>
-                </div>
-              </div>
 
               <div className="py-2 space-y-1">
                 {onOpenTelegramStorage && (
@@ -297,15 +319,16 @@ export const Navbar: React.FC<NavbarProps> = ({
                 )}
               </div>
 
-              <div className="pt-2 border-t border-[#E1E4D5] dark:border-[#43493E] flex items-center justify-between text-[10px] text-[#5E6258] dark:text-[#8F9285]">
-                <div className="flex items-center gap-1">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-                  <span>ذخیره‌سازی محلی و ابری فعال</span>
+                <div className="pt-2 border-t border-[#E1E4D5] dark:border-[#43493E] flex items-center justify-between text-[10px] text-[#5E6258] dark:text-[#8F9285]">
+                  <div className="flex items-center gap-1">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                    <span>ذخیره‌سازی محلی و ابری فعال</span>
+                  </div>
+                  <span>نسخه ۲.۰</span>
                 </div>
-                <span>نسخه ۲.۰</span>
-              </div>
-            </div>
-          )}
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
       </div>
     </header>

@@ -32,6 +32,7 @@ import { MediaGalleryEditor } from './MediaGalleryEditor';
 import { RichInlineEditor } from './RichInlineEditor';
 import { BranchDiagram } from '../blocks/BranchDiagram';
 import { resolveMediaAttachment } from '../../lib/blocks';
+import { useSuppressNativeKeyboard } from './EditorKeyboardContext';
 
 interface BlockEditorProps {
   block: NoteBlock;
@@ -96,6 +97,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
   const [editingMath, setEditingMath] = useState(() => block.type === 'math' && !block.text?.trim());
   const mathAreaRef = useRef<HTMLTextAreaElement | null>(null);
   const mathBoxRef = useRef<HTMLDivElement | null>(null);
+  const suppressNativeKeyboard = useSuppressNativeKeyboard();
 
   const attachment = React.useMemo(() => {
     if (block.type !== 'media') return undefined;
@@ -174,7 +176,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
           }}
         >
           <div className="text-xs sm:text-sm leading-[1.9] text-[#24292F] dark:text-[#D1D5DB]">
-            {textArea('متن کنار تصویر...', 1)}
+            {textArea('متن کنار فایل یا تصویر...', 1)}
           </div>
           <button
             type="button"
@@ -188,7 +190,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                 ? 'opacity-100 pointer-events-auto'
                 : 'opacity-0 pointer-events-none sm:group-hover/inrow:opacity-100 sm:group-hover/inrow:pointer-events-auto'
             }`}
-            title={isEmptyInRow ? 'بستن کادر متن' : 'حذف متن کنار تصویر'}
+            title={isEmptyInRow ? 'بستن کادر متن' : 'حذف متن کناری'}
           >
             <X className="w-3 h-3" />
           </button>
@@ -332,6 +334,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
             <div className="p-3 rounded-2xl bg-[#1C1C17] dark:bg-[#0F110C] text-[#E2E3DC] text-[11px] sm:text-xs border border-[#43493E] font-mono" dir="ltr">
               <textarea
                 value={block.text}
+                inputMode={suppressNativeKeyboard ? 'none' : undefined}
                 placeholder="// کد خود را اینجا وارد کنید..."
                 rows={Math.max(3, (block.text || '').split('\n').length)}
                 onChange={(e) => onUpdate(block.id, { text: e.target.value })}
@@ -390,6 +393,13 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
           <div
             ref={mathBoxRef}
             onBlurCapture={(e) => {
+              const related = e.relatedTarget as HTMLElement | null;
+              if (
+                document.body.dataset.dismissingIme === '1' ||
+                related?.closest?.('[data-symbol-keyboard="true"]')
+              ) {
+                return;
+              }
               if (!mathBoxRef.current?.contains(e.relatedTarget as Node) && block.text.trim()) {
                 setEditingMath(false);
                 setMathPaletteOpen(false);
@@ -540,6 +550,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
               <div dir="ltr">
                 <textarea
                   data-latex-input="true"
+                  inputMode={suppressNativeKeyboard ? 'none' : undefined}
                   ref={(el) => {
                     mathAreaRef.current = el;
                     if (el) {

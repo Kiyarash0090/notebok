@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   X,
   Play,
@@ -29,6 +30,10 @@ import { Note, Category } from '../types';
 import { getCategoryDescendantIds, getCategoryPathString } from '../lib/categoryUtils';
 import { BlockRenderer } from './blocks/BlockRenderer';
 import { ensureBlocks } from '../lib/blocks';
+import { LottieAnimation } from './animations/LottieAnimation';
+import { AnimatedNumber } from './animations/AnimatedNumber';
+import { emptyNotesLottie, goldenStarLottie } from '../lib/lottieAnimations';
+import { animatePopBurst } from '../lib/animeEffects';
 
 interface NoteSlideshowModalProps {
   isOpen: boolean;
@@ -68,6 +73,7 @@ export const NoteSlideshowModal: React.FC<NoteSlideshowModalProps> = ({
 
   // Slideshow play & presentation states
   const [currentIndex, setCurrentIndex] = useState<number>(0);
+  const [slideDirection, setSlideDirection] = useState<1 | -1>(1);
   const [isAutoPlaying, setIsAutoPlaying] = useState<boolean>(false);
   const [autoPlayInterval, setAutoPlayInterval] = useState<number>(6); // in seconds
   const [isShuffled, setIsShuffled] = useState<boolean>(false);
@@ -164,11 +170,13 @@ export const NoteSlideshowModal: React.FC<NoteSlideshowModalProps> = ({
   // Navigation handlers
   const handleNextSlide = useCallback(() => {
     if (displayNotes.length === 0) return;
+    setSlideDirection(1);
     setCurrentIndex((prev) => (prev + 1) % displayNotes.length);
   }, [displayNotes.length]);
 
   const handlePrevSlide = useCallback(() => {
     if (displayNotes.length === 0) return;
+    setSlideDirection(-1);
     setCurrentIndex((prev) => (prev - 1 + displayNotes.length) % displayNotes.length);
   }, [displayNotes.length]);
 
@@ -383,8 +391,8 @@ export const NoteSlideshowModal: React.FC<NoteSlideshowModalProps> = ({
       <header className="shrink-0 px-3 sm:px-6 py-2.5 bg-[#FAF9F5]/90 dark:bg-[#12140E]/90 backdrop-blur-md border-b border-[#E1E4D5]/80 dark:border-[#2C3127]/80 flex flex-wrap items-center justify-between gap-2 z-20">
         {/* Right side (RTL start): Category Switcher & Presentation Badge */}
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-          <div className="flex items-center gap-2 bg-[#D0E8B2]/30 dark:bg-[#1A3700]/40 border border-[#D0E8B2]/50 dark:border-[#334D18] px-2.5 py-1 rounded-full text-xs font-bold text-[#1A3700] dark:text-[#D0E8B2] shrink-0">
-            <Sparkles className="w-3.5 h-3.5" />
+          <div className="flex items-center gap-1.5 bg-[#D0E8B2]/30 dark:bg-[#1A3700]/40 border border-[#D0E8B2]/50 dark:border-[#334D18] px-2.5 py-1 rounded-full text-xs font-bold text-[#1A3700] dark:text-[#D0E8B2] shrink-0">
+            <LottieAnimation animationData={goldenStarLottie} className="w-4 h-4 shrink-0" />
             <span className="hidden sm:inline">مرور امتحانی اسلایدشو</span>
             <span className="sm:hidden">امتحان</span>
           </div>
@@ -432,7 +440,7 @@ export const NoteSlideshowModal: React.FC<NoteSlideshowModalProps> = ({
           {/* Progress Indicator */}
           {displayNotes.length > 0 && (
             <span className="text-xs font-bold text-[#5E6258] dark:text-[#8F9285] px-2 py-0.5 rounded-md bg-black/5 dark:bg-white/5 shrink-0">
-              {currentIndex + 1} از {displayNotes.length}
+              <AnimatedNumber value={currentIndex + 1} /> از <AnimatedNumber value={displayNotes.length} />
             </span>
           )}
         </div>
@@ -548,10 +556,17 @@ export const NoteSlideshowModal: React.FC<NoteSlideshowModalProps> = ({
       >
         {displayNotes.length === 0 ? (
           /* Empty State */
-          <div className="flex flex-col items-center justify-center p-8 text-center max-w-md animate-in fade-in zoom-in-95">
-            <div className="w-16 h-16 rounded-3xl bg-[#D0E8B2]/30 dark:bg-[#1A3700]/30 flex items-center justify-center mb-4 text-[#4A6D22] dark:text-[#D0E8B2]">
-              <BookOpen className="w-8 h-8" />
-            </div>
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95 }}
+            animate={{ opacity: 1, scale: 1 }}
+            transition={{ duration: 0.25 }}
+            className="flex flex-col items-center justify-center p-8 text-center max-w-md"
+          >
+            <LottieAnimation
+              animationData={emptyNotesLottie}
+              className="w-28 h-28 mb-2"
+              ariaLabel="یادداشتی یافت نشد"
+            />
             <h3 className="text-lg font-bold text-[#1A1C16] dark:text-[#E2E3DC] mb-1">
               هیچ یادداشتی در این بخش یافت نشد
             </h3>
@@ -565,22 +580,30 @@ export const NoteSlideshowModal: React.FC<NoteSlideshowModalProps> = ({
             >
               مشاهده همه یادداشت‌ها
             </button>
-          </div>
+          </motion.div>
         ) : (
           /* Active Slide Container */
           <div
             ref={slideContainerRef}
             className="w-full h-full overflow-y-auto px-4 sm:px-8 md:px-12 py-6 flex flex-col justify-start items-center"
           >
-            <div className="w-full max-w-3xl my-auto py-4 animate-in fade-in slide-in-from-bottom-2 duration-200">
-              {/* Slide Card Container */}
-              <div
-                className="relative bg-white dark:bg-[#181B13] rounded-3xl border border-[#E1E4D5] dark:border-[#2C3127] shadow-xl p-6 sm:p-8 md:p-10 transition-all select-text"
-                style={{
-                  borderTopColor: noteCat?.color || '#4A6D22',
-                  borderTopWidth: '4px',
-                }}
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={currentNote.id}
+                initial={{ opacity: 0, x: slideDirection > 0 ? -28 : 28 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: slideDirection > 0 ? 28 : -28 }}
+                transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+                className="w-full max-w-3xl my-auto py-4"
               >
+                {/* Slide Card Container */}
+                <div
+                  className="relative bg-white dark:bg-[#181B13] rounded-3xl border border-[#E1E4D5] dark:border-[#2C3127] shadow-xl p-6 sm:p-8 md:p-10 transition-all select-text"
+                  style={{
+                    borderTopColor: noteCat?.color || '#4A6D22',
+                    borderTopWidth: '4px',
+                  }}
+                >
                 {/* Category & Metadata Top Row */}
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                   {/* Category Breadcrumb */}
@@ -647,42 +670,59 @@ export const NoteSlideshowModal: React.FC<NoteSlideshowModalProps> = ({
                 )}
 
                 {/* Flashcard Hidden Answer Guard */}
-                {isFlashcardMode && !isAnswerRevealed ? (
-                  <div className="my-8 p-8 rounded-2xl bg-[#F4F5EB] dark:bg-[#20241A] border-2 border-dashed border-[#CCD0C0] dark:border-[#393E31] text-center flex flex-col items-center justify-center gap-3">
-                    <div className="w-12 h-12 rounded-2xl bg-[#FFE086]/30 text-[#8B6814] dark:text-[#FFE086] flex items-center justify-center">
-                      <HelpCircle className="w-6 h-6" />
-                    </div>
-                    <div>
-                      <h4 className="text-base font-bold text-[#1A1C16] dark:text-[#E2E3DC] mb-1">
-                        پاسخ و جزئیات پنهان است
-                      </h4>
-                      <p className="text-xs text-[#5E6258] dark:text-[#8F9285]">
-                        ابتدا سعی کنید پاسخ یا فرمول را در ذهن خود به خاطر بیاورید، سپس برای راستی‌آزمایی پاسخ را مشاهده کنید.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setIsAnswerRevealed(true)}
-                      className="mt-2 px-5 py-2.5 rounded-xl bg-[#4A6D22] hover:bg-[#3B571B] text-white text-xs sm:text-sm font-bold flex items-center gap-2 shadow-xs transition-transform active:scale-95 cursor-pointer"
+                <AnimatePresence mode="wait" initial={false}>
+                  {isFlashcardMode && !isAnswerRevealed ? (
+                    <motion.div
+                      key="flashcard-hidden"
+                      initial={{ opacity: 0, scale: 0.98 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      exit={{ opacity: 0, scale: 0.98 }}
+                      transition={{ duration: 0.18 }}
+                      className="my-8 p-8 rounded-2xl bg-[#F4F5EB] dark:bg-[#20241A] border-2 border-dashed border-[#CCD0C0] dark:border-[#393E31] text-center flex flex-col items-center justify-center gap-3"
                     >
-                      <Eye className="w-4 h-4" />
-                      نمایش پاسخ و متن کامل (Space)
-                    </button>
-                  </div>
-                ) : (
-                  /* Full Note Content / Blocks */
-                  <div className={`text-[#2D3128] dark:text-[#CCD0C2] space-y-4 my-2 ${fontStyles.body}`}>
-                    {currentBlocks.length > 0 ? (
-                      <BlockRenderer
-                        blocks={currentBlocks}
-                        attachments={currentNote.attachments}
-                        compact={false}
-                      />
-                    ) : (
-                      <p className="whitespace-pre-wrap">{currentNote.content}</p>
-                    )}
-                  </div>
-                )}
+                      <div className="w-12 h-12 rounded-2xl bg-[#FFE086]/30 text-[#8B6814] dark:text-[#FFE086] flex items-center justify-center">
+                        <HelpCircle className="w-6 h-6" />
+                      </div>
+                      <div>
+                        <h4 className="text-base font-bold text-[#1A1C16] dark:text-[#E2E3DC] mb-1">
+                          پاسخ و جزئیات پنهان است
+                        </h4>
+                        <p className="text-xs text-[#5E6258] dark:text-[#8F9285]">
+                          ابتدا سعی کنید پاسخ یا فرمول را در ذهن خود به خاطر بیاورید، سپس برای راستی‌آزمایی پاسخ را مشاهده کنید.
+                        </p>
+                      </div>
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.95 }}
+                        onClick={() => setIsAnswerRevealed(true)}
+                        className="mt-2 px-5 py-2.5 rounded-xl bg-[#4A6D22] hover:bg-[#3B571B] text-white text-xs sm:text-sm font-bold flex items-center gap-2 shadow-xs cursor-pointer"
+                      >
+                        <Eye className="w-4 h-4" />
+                        نمایش پاسخ و متن کامل (Space)
+                      </motion.button>
+                    </motion.div>
+                  ) : (
+                    /* Full Note Content / Blocks */
+                    <motion.div
+                      key="flashcard-content"
+                      initial={{ opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -8 }}
+                      transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                      className={`text-[#2D3128] dark:text-[#CCD0C2] space-y-4 my-2 ${fontStyles.body}`}
+                    >
+                      {currentBlocks.length > 0 ? (
+                        <BlockRenderer
+                          blocks={currentBlocks}
+                          attachments={currentNote.attachments}
+                          compact={false}
+                        />
+                      ) : (
+                        <p className="whitespace-pre-wrap">{currentNote.content}</p>
+                      )}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
 
                 {/* Note Tags & Attachment badges footer */}
                 {(currentNote.tags?.length || currentNote.attachments?.length) ? (
@@ -714,10 +754,16 @@ export const NoteSlideshowModal: React.FC<NoteSlideshowModalProps> = ({
               {/* Study Self-Evaluation Action Buttons on this Slide */}
               <div className="mt-4 flex items-center justify-between gap-3 px-2">
                 <div className="flex items-center gap-2">
-                  <button
+                  <motion.button
                     type="button"
-                    onClick={() => toggleMastered(currentNote.id)}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    whileTap={{ scale: 0.92 }}
+                    onClick={(e) => {
+                      if (!masteredIds.has(currentNote.id)) {
+                        animatePopBurst(e.currentTarget, '#4A6D22');
+                      }
+                      toggleMastered(currentNote.id);
+                    }}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
                       masteredIds.has(currentNote.id)
                         ? 'bg-[#4A6D22] text-white shadow-2xs'
                         : 'bg-white dark:bg-[#1C2016] text-[#4A6D22] dark:text-[#D0E8B2] border border-[#CCD0C0] dark:border-[#383E30] hover:bg-[#D0E8B2]/20'
@@ -725,12 +771,13 @@ export const NoteSlideshowModal: React.FC<NoteSlideshowModalProps> = ({
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     <span>{masteredIds.has(currentNote.id) ? 'مسلط هستم ✓' : 'علامت‌گذاری: یاد گرفتم'}</span>
-                  </button>
+                  </motion.button>
 
-                  <button
+                  <motion.button
                     type="button"
+                    whileTap={{ scale: 0.92 }}
                     onClick={() => toggleNeedsReview(currentNote.id)}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
                       needsReviewIds.has(currentNote.id)
                         ? 'bg-[#8B6814] text-white shadow-2xs'
                         : 'bg-white dark:bg-[#1C2016] text-[#8B6814] dark:text-[#FFE086] border border-[#CCD0C0] dark:border-[#383E30] hover:bg-[#FFE086]/20'
@@ -738,7 +785,7 @@ export const NoteSlideshowModal: React.FC<NoteSlideshowModalProps> = ({
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>{needsReviewIds.has(currentNote.id) ? 'نیاز به مرور دارد ↺' : 'نیاز به مرور مجدد'}</span>
-                  </button>
+                  </motion.button>
                 </div>
 
                 {/* Quick Hint */}
@@ -746,7 +793,8 @@ export const NoteSlideshowModal: React.FC<NoteSlideshowModalProps> = ({
                   کلیدهای <kbd className="px-1 py-0.5 bg-black/5 dark:bg-white/10 rounded font-mono">←</kbd> و <kbd className="px-1 py-0.5 bg-black/5 dark:bg-white/10 rounded font-mono">→</kbd> برای جابجایی
                 </div>
               </div>
-            </div>
+              </motion.div>
+            </AnimatePresence>
           </div>
         )}
       </main>

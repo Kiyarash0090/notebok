@@ -50,13 +50,39 @@ function hasMeaningfulContent(node: Node): boolean {
   }
   if (node.nodeType === Node.ELEMENT_NODE) {
     const el = node as HTMLElement;
-    if (el.hasAttribute('data-latex') || el.tagName === 'BR') return true;
+    if (el.hasAttribute('data-latex') || el.tagName.toUpperCase() === 'IMG') return true;
   }
   for (const child of Array.from(node.childNodes)) {
     if (hasMeaningfulContent(child)) return true;
   }
   return false;
 }
+
+const INLINE_MARK_TAGS = new Set([
+  'MARK',
+  'CODE',
+  'DEL',
+  'S',
+  'STRIKE',
+  'U',
+  'STRONG',
+  'B',
+  'EM',
+  'I',
+]);
+
+export function isInlineMarkElement(node: Node | null | undefined): node is HTMLElement {
+  if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
+  const el = node as HTMLElement;
+  if (el.hasAttribute('data-latex')) return false;
+  const tag = el.tagName.toUpperCase();
+  if (INLINE_MARK_TAGS.has(tag)) return true;
+  const dm = el.getAttribute('data-mark');
+  return dm === 'highlight' || dm === 'code';
+}
+
+const INLINE_MARK_SELECTOR =
+  'mark, code, del, s, strike, u, strong, b, em, i, [data-mark="highlight"], [data-mark="code"]';
 
 function isSameMarkStyle(a: Node, b: Node, mark: string): boolean {
   if (!matchesMarkTag(a, mark) || !matchesMarkTag(b, mark)) return false;
@@ -72,7 +98,10 @@ function cloneMarkShell(el: HTMLElement): HTMLElement {
   return el.cloneNode(false) as HTMLElement;
 }
 
-type SplitSegment = { kind: 'content'; nodes: Node[] } | { kind: 'break'; node: Node };
+type SplitSegment =
+  | { kind: 'content'; nodes: Node[] }
+  | { kind: 'break'; node: Node }
+  | { kind: 'block'; node: HTMLElement };
 
 function splitNodesByLineBreaks(nodes: Node[]): SplitSegment[] {
   const segments: SplitSegment[] = [];
@@ -96,6 +125,18 @@ function splitNodesByLineBreaks(nodes: Node[]): SplitSegment[] {
         continue;
       }
 
+      const dirAttr = el.getAttribute('data-dir');
+      if (
+        tag === 'UL' ||
+        tag === 'OL' ||
+        tag === 'LI' ||
+        ((tag === 'DIV' || tag === 'P') && (dirAttr === 'rtl' || dirAttr === 'ltr'))
+      ) {
+        flush();
+        segments.push({ kind: 'block', node: el });
+        continue;
+      }
+
       if ((tag === 'DIV' || tag === 'P') && !el.hasAttribute('data-latex')) {
         flush();
         const innerSegs = splitNodesByLineBreaks(Array.from(el.childNodes));
@@ -109,17 +150,23 @@ function splitNodesByLineBreaks(nodes: Node[]): SplitSegment[] {
         continue;
       }
 
-      if (!el.hasAttribute('data-latex') && el.querySelector('br, div, p')) {
+      if (!el.hasAttribute('data-latex') && el.querySelector('br, div, p, ul, ol, li')) {
         const innerSegs = splitNodesByLineBreaks(Array.from(el.childNodes));
         for (const seg of innerSegs) {
-          if (seg.kind === 'break') {
+          if (seg.kind === 'break' || seg.kind === 'block') {
             flush();
             segments.push(seg);
           } else {
             const shell = el.cloneNode(false) as HTMLElement;
-            seg.nodes.forEach((n) => shell.appendChild(n));
+            const strayComments: Node[] = [];
+            seg.nodes.forEach((n) => {
+              if (n.nodeType === Node.COMMENT_NODE) strayComments.push(n);
+              shell.appendChild(n);
+            });
             if (hasMeaningfulContent(shell)) {
               cur.push(shell);
+            } else {
+              strayComments.forEach((c) => cur.push(c));
             }
           }
         }
@@ -143,9 +190,42 @@ function wrapFragmentPerLine(
   const out = document.createDocumentFragment();
   const wrappedNodes: HTMLElement[] = [];
 
+  const wrapContainerChildren = (containerEl: HTMLElement) => {
+    const innerFrag = document.createDocumentFragment();
+    while (containerEl.firstChild) {
+      innerFrag.appendChild(containerEl.firstChild);
+    }
+    const res = wrapFragmentPerLine(innerFrag, mark);
+    containerEl.appendChild(res.fragment);
+    if (
+      (containerEl.tagName.toUpperCase() === 'LI' || isDirDiv(containerEl)) &&
+      !hasMeaningfulContent(containerEl) &&
+      !containerEl.querySelector('br')
+    ) {
+      containerEl.appendChild(document.createElement('br'));
+    }
+    wrappedNodes.push(...res.wrappedNodes);
+  };
+
   for (const seg of segments) {
     if (seg.kind === 'break') {
       out.appendChild(seg.node);
+      continue;
+    }
+
+    if (seg.kind === 'block') {
+      const blockEl = seg.node;
+      const blockTag = blockEl.tagName.toUpperCase();
+      if (blockTag === 'UL' || blockTag === 'OL') {
+        Array.from(blockEl.children).forEach((c) => {
+          if (c.tagName.toUpperCase() === 'LI') {
+            wrapContainerChildren(c as HTMLElement);
+          }
+        });
+      } else {
+        wrapContainerChildren(blockEl);
+      }
+      out.appendChild(blockEl);
       continue;
     }
 
@@ -1477,6 +1557,494 @@ function applyDirectionToRichEditor(root: HTMLElement, targetDir: 'rtl' | 'ltr')
   root.focus({ preventScroll: true });
   root.dispatchEvent(new Event('input', { bubbles: true }));
   document.dispatchEvent(new Event('selectionchange'));
+}
+
+function removeEmptyMarksInSubtree(container: Node): void {
+  const rootEl = container instanceof Element || container instanceof DocumentFragment ? container : null;
+  if (!rootEl) return;
+  const marks = Array.from(rootEl.querySelectorAll(INLINE_MARK_SELECTOR)).reverse();
+  for (const m of marks) {
+    if (!isInlineMarkElement(m)) continue;
+    if (!hasMeaningfulContent(m) && !m.querySelector('br, div, p, ul, ol, li')) {
+      m.parentNode?.removeChild(m);
+    }
+  }
+}
+
+export function sanitizeInlineMarks(
+  root: HTMLElement,
+  options?: { removeEmptyAtCaret?: boolean }
+): boolean {
+  const removeEmptyAtCaret = Boolean(options?.removeEmptyAtCaret);
+  const candidates = Array.from(root.querySelectorAll(INLINE_MARK_SELECTOR)).filter(
+    (el): el is HTMLElement => isInlineMarkElement(el)
+  );
+  if (candidates.length === 0) return false;
+
+  const sel = window.getSelection();
+  const activeRange =
+    sel && sel.rangeCount > 0 && root.contains(sel.getRangeAt(0).commonAncestorContainer)
+      ? sel.getRangeAt(0)
+      : null;
+
+  const needsSplit = candidates.some((el) => Boolean(el.querySelector('br, div, p, ul, ol, li')));
+  const hasEmpty = candidates.some((el) => !hasMeaningfulContent(el));
+  if (!needsSplit && !hasEmpty) return false;
+
+  let startComment: Comment | null = null;
+  let endComment: Comment | null = null;
+  let changed = false;
+
+  const placeSelectionMarkers = () => {
+    if (!activeRange || startComment || endComment) return;
+    const isCollapsed = activeRange.collapsed;
+    if (!isCollapsed) {
+      const endR = document.createRange();
+      endR.setStart(activeRange.endContainer, activeRange.endOffset);
+      endR.collapse(true);
+      endComment = document.createComment('__sel_end__');
+      endR.insertNode(endComment);
+    }
+    const startR = document.createRange();
+    startR.setStart(activeRange.startContainer, activeRange.startOffset);
+    startR.collapse(true);
+    startComment = document.createComment('__sel_start__');
+    startR.insertNode(startComment);
+  };
+
+  // Pass 1: Split any inline mark element that spans line breaks or block elements
+  if (needsSplit) {
+    let guard = 0;
+    while (guard < 64) {
+      guard += 1;
+      const badMark = Array.from(root.querySelectorAll(INLINE_MARK_SELECTOR)).find(
+        (el): el is HTMLElement =>
+          isInlineMarkElement(el) && Boolean(el.querySelector('br, div, p, ul, ol, li'))
+      );
+      if (!badMark || !badMark.parentNode) break;
+
+      placeSelectionMarkers();
+      const segs = splitNodesByLineBreaks(Array.from(badMark.childNodes));
+      const frag = document.createDocumentFragment();
+      for (const seg of segs) {
+        if (seg.kind === 'break' || seg.kind === 'block') {
+          frag.appendChild(seg.node);
+        } else {
+          const shell = cloneMarkShell(badMark);
+          const comments: Comment[] = [];
+          seg.nodes.forEach((n) => {
+            if (n.nodeType === Node.COMMENT_NODE) {
+              comments.push(n as Comment);
+            } else {
+              shell.appendChild(n);
+            }
+          });
+          if (hasMeaningfulContent(shell)) {
+            comments.forEach((c) => shell.appendChild(c));
+            frag.appendChild(shell);
+          } else {
+            comments.forEach((c) => frag.appendChild(c));
+          }
+        }
+      }
+      badMark.parentNode.replaceChild(frag, badMark);
+      changed = true;
+    }
+  }
+
+  // Pass 2: Remove empty inline mark elements (inner-to-outer)
+  const remainingMarks = Array.from(root.querySelectorAll(INLINE_MARK_SELECTOR))
+    .filter((el): el is HTMLElement => isInlineMarkElement(el))
+    .reverse();
+
+  for (const markEl of remainingMarks) {
+    if (!markEl.isConnected || !markEl.parentNode) continue;
+    if (hasMeaningfulContent(markEl)) continue;
+
+    // Keep an active ZWSP typing mark only if the collapsed caret is currently inside it
+    const isActivePlaceholder =
+      !removeEmptyAtCaret &&
+      activeRange &&
+      activeRange.collapsed &&
+      ((startComment && markEl.contains(startComment)) ||
+        (!startComment && markEl.contains(activeRange.startContainer))) &&
+      (markEl.textContent || '').includes('\u200B');
+
+    if (isActivePlaceholder) continue;
+
+    placeSelectionMarkers();
+    if (startComment && markEl.contains(startComment)) {
+      markEl.parentNode.insertBefore(startComment, markEl);
+    }
+    if (endComment && markEl.contains(endComment)) {
+      markEl.parentNode.insertBefore(endComment, markEl);
+    }
+    markEl.parentNode.removeChild(markEl);
+    changed = true;
+  }
+
+  // Restore selection from temporary markers
+  if (sel && (startComment || endComment)) {
+    const nextRange = document.createRange();
+    if (startComment && startComment.parentNode) {
+      const p = startComment.parentNode;
+      const idx = Array.prototype.indexOf.call(p.childNodes, startComment);
+      p.removeChild(startComment);
+      nextRange.setStart(p, Math.min(idx, p.childNodes.length));
+    }
+    if (endComment && endComment.parentNode) {
+      const p = endComment.parentNode;
+      const idx = Array.prototype.indexOf.call(p.childNodes, endComment);
+      p.removeChild(endComment);
+      nextRange.setEnd(p, Math.min(idx, p.childNodes.length));
+    } else {
+      nextRange.collapse(true);
+    }
+    sel.removeAllRanges();
+    sel.addRange(nextRange);
+  }
+
+  return changed;
+}
+
+export function cleanupDetachedEmptyMarks(root: HTMLElement): boolean {
+  const candidates = root.querySelectorAll(INLINE_MARK_SELECTOR);
+  if (candidates.length === 0) return false;
+  return sanitizeInlineMarks(root, { removeEmptyAtCaret: false });
+}
+
+export function unwrapListItemToPlainLine(
+  li: HTMLElement,
+  root: HTMLElement,
+  sel: Selection
+): void {
+  const parentList = li.parentElement;
+  if (!parentList || !root.contains(parentList)) return;
+
+  const listTag = parentList.tagName.toLowerCase() === 'ol' ? 'ol' : 'ul';
+  const listClass = parentList.className;
+  const origStart = parseInt(parentList.getAttribute('start') || '1', 10) || 1;
+  const parentDir = parentList.getAttribute('data-dir');
+  const validDir = parentDir === 'rtl' || parentDir === 'ltr' ? parentDir : null;
+  const allLis = Array.from(parentList.children).filter(
+    (c): c is HTMLElement => c.tagName.toUpperCase() === 'LI'
+  );
+  const idx = allLis.indexOf(li);
+  if (idx === -1) return;
+
+  const beforeLis = allLis.slice(0, idx);
+  const afterLis = allLis.slice(idx + 1);
+
+  const frag = document.createDocumentFragment();
+
+  if (beforeLis.length > 0) {
+    const prevList = document.createElement(listTag);
+    prevList.dir = validDir || 'auto';
+    if (validDir) prevList.setAttribute('data-dir', validDir);
+    if (listTag === 'ol' && origStart > 1) {
+      prevList.setAttribute('start', String(origStart));
+    }
+    prevList.className = listClass;
+    beforeLis.forEach((item) => prevList.appendChild(item));
+    frag.appendChild(prevList);
+  } else if (
+    parentList.previousSibling &&
+    !(
+      parentList.previousSibling.nodeType === Node.ELEMENT_NODE &&
+      ['BR', 'UL', 'OL'].includes((parentList.previousSibling as HTMLElement).tagName.toUpperCase())
+    )
+  ) {
+    frag.appendChild(document.createElement('br'));
+  }
+
+  const liChildren = Array.from(li.childNodes);
+  while (
+    liChildren.length > 0 &&
+    liChildren[liChildren.length - 1].nodeType === Node.ELEMENT_NODE &&
+    (liChildren[liChildren.length - 1] as HTMLElement).tagName.toUpperCase() === 'BR'
+  ) {
+    liChildren.pop();
+  }
+
+  const liHasMeaningful = hasMeaningfulContent(li);
+
+  let focusTarget: Node;
+  let focusOffset = 0;
+
+  if (!liHasMeaningful || liChildren.length === 0) {
+    const zwsp = document.createTextNode('\u200B');
+    frag.appendChild(zwsp);
+    focusTarget = zwsp;
+    focusOffset = 1;
+  } else {
+    liChildren.forEach((child) => frag.appendChild(child));
+    focusTarget = liChildren[0];
+    focusOffset = 0;
+  }
+
+  if (afterLis.length > 0) {
+    frag.appendChild(document.createElement('br'));
+    const nextList = document.createElement(listTag);
+    nextList.dir = validDir || 'auto';
+    if (validDir) nextList.setAttribute('data-dir', validDir);
+    if (listTag === 'ol') {
+      const nextStart = origStart + idx + 1;
+      if (nextStart > 1) {
+        nextList.setAttribute('start', String(nextStart));
+      }
+    }
+    nextList.className = listClass;
+    afterLis.forEach((item) => nextList.appendChild(item));
+    frag.appendChild(nextList);
+  } else if (parentList.nextSibling) {
+    const nextSib = parentList.nextSibling;
+    const isNextSentinel =
+      nextSib.nodeType === Node.ELEMENT_NODE &&
+      (nextSib as HTMLElement).getAttribute('data-sentinel') === 'true';
+    if (!isNextSentinel) {
+      frag.appendChild(document.createElement('br'));
+    }
+  } else if (!liHasMeaningful || liChildren.length === 0) {
+    root.querySelectorAll('br[data-sentinel="true"]').forEach((s) => s.remove());
+    const sentinel = document.createElement('br');
+    sentinel.setAttribute('data-sentinel', 'true');
+    frag.appendChild(sentinel);
+  }
+
+  parentList.parentNode?.replaceChild(frag, parentList);
+
+  const nextRange = document.createRange();
+  if (focusTarget.nodeType === Node.TEXT_NODE) {
+    nextRange.setStart(focusTarget, focusOffset);
+  } else {
+    nextRange.setStartBefore(focusTarget);
+  }
+  nextRange.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(nextRange);
+}
+
+function setCaretAtStartOfContent(node: Node, sel: Selection): void {
+  let cur: Node = node;
+  while (cur.nodeType === Node.ELEMENT_NODE && cur.firstChild && !(cur as HTMLElement).hasAttribute('data-latex')) {
+    if ((cur.firstChild as HTMLElement).tagName?.toUpperCase() === 'BR') break;
+    cur = cur.firstChild;
+  }
+  const r = document.createRange();
+  if (cur.nodeType === Node.TEXT_NODE) {
+    r.setStart(cur, 0);
+  } else if (cur.nodeType === Node.ELEMENT_NODE && (cur as HTMLElement).hasAttribute('data-latex')) {
+    r.setStartBefore(cur);
+  } else {
+    r.setStart(cur, 0);
+  }
+  r.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(r);
+}
+
+export function insertLineBreakInRichEditor(root: HTMLElement, isShift = false): boolean {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return false;
+  const range = sel.getRangeAt(0);
+  if (!root.contains(range.commonAncestorContainer)) return false;
+
+  if (!range.collapsed) {
+    range.deleteContents();
+  }
+
+  const activeLi = findClosestLi(range.startContainer, root);
+  if (activeLi && !isShift) {
+    if (!hasMeaningfulContent(activeLi)) {
+      unwrapListItemToPlainLine(activeLi, root, sel);
+      return true;
+    }
+
+    const afterRange = document.createRange();
+    afterRange.setStart(range.startContainer, range.startOffset);
+    afterRange.setEnd(activeLi, activeLi.childNodes.length);
+    const afterFrag = afterRange.extractContents();
+    removeEmptyMarksInSubtree(afterFrag);
+    removeEmptyMarksInSubtree(activeLi);
+
+    const parentListDir = activeLi.parentElement?.getAttribute('data-dir');
+    const newLi = document.createElement('li');
+    newLi.dir = parentListDir === 'rtl' || parentListDir === 'ltr' ? parentListDir : 'auto';
+    newLi.className = RICH_MARK_CLASSES.listItem;
+    newLi.appendChild(afterFrag);
+
+    const newHasContent = hasMeaningfulContent(newLi);
+    if (!newHasContent) {
+      newLi.innerHTML = '';
+      newLi.appendChild(document.createElement('br'));
+    }
+
+    if (!hasMeaningfulContent(activeLi)) {
+      activeLi.innerHTML = '';
+      activeLi.appendChild(document.createElement('br'));
+    }
+
+    activeLi.parentNode?.insertBefore(newLi, activeLi.nextSibling);
+
+    if (newHasContent) {
+      setCaretAtStartOfContent(newLi, sel);
+    } else {
+      const nextRange = document.createRange();
+      nextRange.setStart(newLi, 0);
+      nextRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+    }
+    return true;
+  }
+
+  const activeDirDiv = !activeLi ? findClosestDirDiv(range.startContainer, root) : null;
+  if (activeDirDiv) {
+    const lineDir = activeDirDiv.getAttribute('data-dir') as 'rtl' | 'ltr';
+    const afterRange = document.createRange();
+    afterRange.setStart(range.startContainer, range.startOffset);
+    afterRange.setEnd(activeDirDiv, activeDirDiv.childNodes.length);
+    const afterFrag = afterRange.extractContents();
+    removeEmptyMarksInSubtree(afterFrag);
+    removeEmptyMarksInSubtree(activeDirDiv);
+
+    const newDiv = createDirDiv(lineDir);
+    newDiv.appendChild(afterFrag);
+
+    const newHasContent = hasMeaningfulContent(newDiv);
+    if (!newHasContent) {
+      newDiv.innerHTML = '';
+      newDiv.appendChild(document.createElement('br'));
+    }
+
+    if (!hasMeaningfulContent(activeDirDiv)) {
+      activeDirDiv.innerHTML = '';
+      activeDirDiv.appendChild(document.createElement('br'));
+    }
+
+    activeDirDiv.parentNode?.insertBefore(newDiv, activeDirDiv.nextSibling);
+
+    if (newHasContent) {
+      setCaretAtStartOfContent(newDiv, sel);
+    } else {
+      const nextRange = document.createRange();
+      nextRange.setStart(newDiv, 0);
+      nextRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+    }
+    return true;
+  }
+
+  const container = activeLi || root;
+
+  // Find outermost inline mark ancestor inside container so <br> is NEVER inserted inside a mark
+  let outerMark: HTMLElement | null = null;
+  let walk: Node | null = range.startContainer;
+  while (walk && walk !== container) {
+    if (isInlineMarkElement(walk)) {
+      outerMark = walk;
+    }
+    walk = walk.parentNode;
+  }
+
+  const appendSentinelIfNeeded = (br: HTMLBRElement) => {
+    container.querySelectorAll('br[data-sentinel="true"]').forEach((s) => s.remove());
+    const tailRange = document.createRange();
+    tailRange.setStartAfter(br);
+    tailRange.setEnd(container, container.childNodes.length);
+    const tailText = tailRange.toString().replace(/\u200B/g, '');
+    const tailFrag = tailRange.cloneContents();
+    const hasNonSentinelAfter =
+      tailText.length > 0 ||
+      Array.from(tailFrag.querySelectorAll('*')).some(
+        (node) => !(node.tagName === 'BR' && node.getAttribute('data-sentinel') === 'true')
+      );
+    if (!hasNonSentinelAfter) {
+      const sentinel = document.createElement('br');
+      sentinel.setAttribute('data-sentinel', 'true');
+      br.parentNode?.insertBefore(sentinel, br.nextSibling);
+    }
+  };
+
+  if (outerMark && outerMark.parentNode) {
+    const parent = outerMark.parentNode;
+    const afterRange = document.createRange();
+    afterRange.setStart(range.startContainer, range.startOffset);
+    afterRange.setEnd(outerMark, outerMark.childNodes.length);
+    const afterFrag = afterRange.extractContents();
+    removeEmptyMarksInSubtree(afterFrag);
+    removeEmptyMarksInSubtree(outerMark);
+
+    const beforeHas = hasMeaningfulContent(outerMark);
+    const afterHas = hasMeaningfulContent(afterFrag);
+    const br = document.createElement('br');
+
+    if (beforeHas && !afterHas) {
+      // Caret was at the end of the mark: exit the mark onto the new line
+      parent.insertBefore(br, outerMark.nextSibling);
+      appendSentinelIfNeeded(br);
+      const nextRange = document.createRange();
+      nextRange.setStartAfter(br);
+      nextRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+    } else if (!beforeHas && afterHas) {
+      // Caret was at the start of the mark: insert line break before the mark without leaving an empty pill
+      const firstAfter = afterFrag.firstChild;
+      parent.insertBefore(br, outerMark);
+      parent.insertBefore(afterFrag, outerMark);
+      parent.removeChild(outerMark);
+      if (firstAfter) {
+        setCaretAtStartOfContent(firstAfter, sel);
+      } else {
+        const nextRange = document.createRange();
+        nextRange.setStartAfter(br);
+        nextRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+      }
+    } else if (beforeHas && afterHas) {
+      // Caret was in the middle of the mark: split into two separate marks across <br>
+      const firstAfter = afterFrag.firstChild;
+      const insertRef = outerMark.nextSibling;
+      parent.insertBefore(br, insertRef);
+      parent.insertBefore(afterFrag, insertRef);
+      if (firstAfter) {
+        setCaretAtStartOfContent(firstAfter, sel);
+      } else {
+        const nextRange = document.createRange();
+        nextRange.setStartAfter(br);
+        nextRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+      }
+    } else {
+      // Mark was empty: remove it and insert a clean line break
+      parent.insertBefore(br, outerMark);
+      parent.removeChild(outerMark);
+      appendSentinelIfNeeded(br);
+      const nextRange = document.createRange();
+      nextRange.setStartAfter(br);
+      nextRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+    }
+
+    return true;
+  }
+
+  // Standard <br> insertion outside inline marks
+  const br = document.createElement('br');
+  range.insertNode(br);
+  appendSentinelIfNeeded(br);
+
+  const nextRange = document.createRange();
+  nextRange.setStartAfter(br);
+  nextRange.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(nextRange);
+  return true;
 }
 
 export const applyMark = (mark: string): { id: string; text: string } | null => {
