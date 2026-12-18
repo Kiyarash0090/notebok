@@ -213,3 +213,159 @@ export function newlineInTarget(target: EditableTarget): boolean {
   document.dispatchEvent(new Event('selectionchange'));
   return true;
 }
+
+const WORD_CHAR_RE = /[\u0600-\u06FF\u200Ca-zA-Z0-9'-]/;
+
+function extractTrailingWord(text: string): string {
+  let i = text.length;
+  while (i > 0 && WORD_CHAR_RE.test(text[i - 1])) {
+    i--;
+  }
+  return text.slice(i);
+}
+
+export function getWordContextPair(target: EditableTarget): { current: string; previous: string } {
+  let beforeCaret = '';
+  if (target.kind === 'input') {
+    const el = target.el;
+    if (!el.isConnected) return { current: '', previous: '' };
+    const val = el.value || '';
+    const pos =
+      document.activeElement === el
+        ? el.selectionStart ?? val.length
+        : target.start ?? el.selectionStart ?? val.length;
+    beforeCaret = val.slice(0, pos);
+  } else {
+    const root = target.el;
+    if (!root.isConnected) return { current: '', previous: '' };
+    const sel = window.getSelection();
+    let range: Range | null = null;
+    if (sel && sel.rangeCount > 0 && root.contains(sel.getRangeAt(0).startContainer)) {
+      range = sel.getRangeAt(0);
+    } else if (target.range && root.contains(target.range.startContainer)) {
+      range = target.range;
+    }
+    if (!range) return { current: '', previous: '' };
+    try {
+      const preRange = document.createRange();
+      preRange.selectNodeContents(root);
+      preRange.setEnd(range.startContainer, range.startOffset);
+      beforeCaret = preRange.toString().split(/\r?\n/).pop() || '';
+    } catch {
+      return { current: '', previous: '' };
+    }
+  }
+
+  const current = extractTrailingWord(beforeCaret);
+  const upToCurrent = beforeCaret.slice(0, beforeCaret.length - current.length).trimEnd();
+  const previous = extractTrailingWord(upToCurrent);
+  return { current, previous };
+}
+
+export function getCurrentWordBeforeCaret(target: EditableTarget): string {
+  return getWordContextPair(target).current;
+}
+
+export function replaceWordBeforeCaret(
+  target: EditableTarget,
+  charCountToReplace: number,
+  replacementText: string
+): boolean {
+  if (target.kind === 'input') {
+    const el = target.el;
+    if (!el.isConnected || el.disabled || el.readOnly) return false;
+    const val = el.value || '';
+    const end =
+      document.activeElement === el
+        ? el.selectionEnd ?? el.selectionStart ?? val.length
+        : target.end ?? target.start ?? el.selectionStart ?? val.length;
+    const start = Math.max(0, end - charCountToReplace);
+    const next = val.slice(0, start) + replacementText + val.slice(end);
+    const caret = start + replacementText.length;
+    setNativeInputValue(el, next, caret, caret);
+    return true;
+  }
+
+  const root = target.el;
+  if (!root.isConnected) return false;
+  if (document.activeElement !== root) {
+    root.focus({ preventScroll: true });
+  }
+  const sel = window.getSelection();
+  if (!sel) return false;
+
+  if (sel.rangeCount === 0 || !root.contains(sel.getRangeAt(0).startContainer)) {
+    if (target.range && root.contains(target.range.startContainer)) {
+      sel.removeAllRanges();
+      sel.addRange(target.range.cloneRange());
+    } else {
+      return false;
+    }
+  }
+
+  let remaining = charCountToReplace;
+  while (remaining > 0) {
+    const curRange = sel.getRangeAt(0);
+    if (curRange.startContainer.nodeType === Node.TEXT_NODE && curRange.startOffset > 0) {
+      const node = curRange.startContainer as Text;
+      const take = Math.min(remaining, curRange.startOffset);
+      const delStart = curRange.startOffset - take;
+      node.deleteData(delStart, take);
+      const nextR = document.createRange();
+      nextR.setStart(node, delStart);
+      nextR.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nextR);
+      remaining -= take;
+    } else {
+      try {
+        (sel as any).modify?.('extend', 'backward', 'character');
+        if (sel.rangeCount > 0 && root.contains(sel.getRangeAt(0).startContainer)) {
+          const ext = sel.getRangeAt(0);
+          if (!ext.collapsed) {
+            ext.deleteContents();
+          } else {
+            break;
+          }
+        } else {
+          break;
+        }
+      } catch {
+        break;
+      }
+      remaining--;
+    }
+  }
+
+  return insertTextIntoTarget({ kind: 'rich', el: root, range: sel.rangeCount > 0 ? sel.getRangeAt(0) : null }, replacementText);
+}
+
+export function moveCaretInTarget(target: EditableTarget, delta: -1 | 1): boolean {
+  if (target.kind === 'input') {
+    const el = target.el;
+    if (!el.isConnected) return false;
+    if (document.activeElement !== el) el.focus({ preventScroll: true });
+    const val = el.value || '';
+    const pos = el.selectionStart ?? val.length;
+    const next = Math.max(0, Math.min(val.length, pos + delta));
+    try {
+      el.setSelectionRange(next, next);
+    } catch {
+      /* ignore */
+    }
+    return true;
+  }
+
+  const root = target.el;
+  if (!root.isConnected) return false;
+  if (document.activeElement !== root) root.focus({ preventScroll: true });
+  const sel = window.getSelection();
+  if (!sel) return false;
+  try {
+    (sel as any).modify?.('move', delta < 0 ? 'backward' : 'forward', 'character');
+    document.dispatchEvent(new Event('selectionchange'));
+    return true;
+  } catch {
+    return false;
+  }
+}

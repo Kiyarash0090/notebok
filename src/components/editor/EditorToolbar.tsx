@@ -320,10 +320,10 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
                   ? 'bg-[#4A6D22] text-white dark:bg-[#D0E8B2] dark:text-[#1A3700] shadow-2xs'
                   : 'text-[#3F4A35] dark:text-[#BCC2B2] hover:bg-[#D0E8B2] dark:hover:bg-[#324B10] hover:text-[#1A3700] dark:hover:text-[#D0E8B2]'
               }`}
-              title="کیبورد نمادهای جزوه‌نویسی (فلش، ریاضی، بولت، یونانی...)"
+              title="کیبورد اختصاصی (فارسی، انگلیسی، اعداد و نمادها)"
             >
               <Keyboard className="w-4 h-4" />
-              <span className="hidden sm:inline">نمادها</span>
+              <span className="hidden sm:inline">کیبورد</span>
             </button>
           </div>
         )}

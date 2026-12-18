@@ -68,8 +68,12 @@ import { NoteSymbol } from '../../lib/symbols';
 import {
   backspaceInTarget,
   EditableTarget,
+  getCurrentWordBeforeCaret,
+  getWordContextPair,
   insertTextIntoTarget,
+  moveCaretInTarget,
   newlineInTarget,
+  replaceWordBeforeCaret,
 } from '../../lib/symbolInsert';
 import { api } from '../../services/api';
 import { getFlattenedCategoryTree, getCategoryPathString } from '../../lib/categoryUtils';
@@ -337,6 +341,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const [tagInput, setTagInput] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
   const [symbolKeyboardOpen, setSymbolKeyboardOpen] = useState(false);
+  const [useSystemKeyboard, setUseSystemKeyboard] = useState(false);
 
   // Mobile Back Button handlers for editor sub-modals & panels
   useBackButton(!!activePanel, () => setActivePanel(null), 'editor-active-panel');
@@ -710,6 +715,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       setImageToTextSource(null);
       setMenuOpen(false);
       setSymbolKeyboardOpen(false);
+      setUseSystemKeyboard(false);
       setIsSearchOpen(false);
       setSearchQuery('');
       setFilterMatchesOnly(false);
@@ -1207,6 +1213,45 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     [resolveEditableTarget]
   );
 
+  const handleInsertText = useCallback(
+    (text: string) => {
+      const target = resolveEditableTarget();
+      if (!target) return;
+      insertTextIntoTarget(target, text);
+    },
+    [resolveEditableTarget]
+  );
+
+  const handleReplaceCurrentWord = useCallback(
+    (length: number, replacement: string) => {
+      const target = resolveEditableTarget();
+      if (!target) return;
+      replaceWordBeforeCaret(target, length, replacement);
+    },
+    [resolveEditableTarget]
+  );
+
+  const handleMoveCaret = useCallback(
+    (delta: -1 | 1) => {
+      const target = resolveEditableTarget();
+      if (!target) return;
+      moveCaretInTarget(target, delta);
+    },
+    [resolveEditableTarget]
+  );
+
+  const handleGetWordContext = useCallback((): string => {
+    const target = resolveEditableTarget();
+    if (!target) return '';
+    return getCurrentWordBeforeCaret(target);
+  }, [resolveEditableTarget]);
+
+  const handleGetWordPairContext = useCallback((): { current: string; previous: string } => {
+    const target = resolveEditableTarget();
+    if (!target) return { current: '', previous: '' };
+    return getWordContextPair(target);
+  }, [resolveEditableTarget]);
+
   const handleKeyboardSpace = useCallback(() => {
     const target = resolveEditableTarget();
     if (!target) return;
@@ -1250,43 +1295,68 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     });
   }, []);
 
+  const suppressNativeKeyboard = !useSystemKeyboard;
+
   useLayoutEffect(() => {
-    syncNativeKeyboardSuppression(symbolKeyboardOpen);
-  }, [symbolKeyboardOpen, syncNativeKeyboardSuppression]);
+    syncNativeKeyboardSuppression(suppressNativeKeyboard);
+  }, [suppressNativeKeyboard, syncNativeKeyboardSuppression]);
 
   useEffect(() => {
-    if (!symbolKeyboardOpen) return;
+    if (!isOpen || useSystemKeyboard) return;
     const root = editorRootRef.current;
     if (!root) return;
-    const onFocusInSuppress = (e: FocusEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (!target) return;
+
+    const isEditableField = (target: HTMLElement | null): target is HTMLElement => {
+      if (!target) return false;
       if (
         target.closest(
-          '[data-allow-native-keyboard="true"], [data-keyboard-search="true"], [data-native-undo="true"], aside'
+          '[data-allow-native-keyboard="true"], [data-keyboard-search="true"], [data-native-undo="true"], [data-symbol-keyboard="true"], aside'
         )
       ) {
-        return;
+        return false;
       }
-      if (
-        target.getAttribute('data-rich-editor') === 'true' ||
+      return (
+        Boolean(target.closest('[data-rich-editor="true"]')) ||
         target instanceof HTMLTextAreaElement ||
         (target instanceof HTMLInputElement &&
-          !['checkbox', 'range', 'file'].includes(target.type))
-      ) {
-        target.inputMode = 'none';
-        target.setAttribute('inputmode', 'none');
-        target.setAttribute('virtualkeyboardpolicy', 'manual');
-        (navigator as unknown as { virtualKeyboard?: { hide?: () => void } }).virtualKeyboard?.hide?.();
-      }
+          !['checkbox', 'range', 'file', 'button', 'submit'].includes(target.type))
+      );
     };
+
+    const onFocusInSuppress = (e: FocusEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!isEditableField(target)) return;
+      const editable = (target.closest('[data-rich-editor="true"]') as HTMLElement | null) || target;
+      editable.inputMode = 'none';
+      editable.setAttribute('inputmode', 'none');
+      editable.setAttribute('virtualkeyboardpolicy', 'manual');
+      (navigator as unknown as { virtualKeyboard?: { hide?: () => void } }).virtualKeyboard?.hide?.();
+      setSymbolKeyboardOpen(true);
+    };
+
+    const onPointerUpOpen = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!isEditableField(target)) return;
+      const editable = (target.closest('[data-rich-editor="true"]') as HTMLElement | null) || target;
+      editable.inputMode = 'none';
+      editable.setAttribute('inputmode', 'none');
+      editable.setAttribute('virtualkeyboardpolicy', 'manual');
+      (navigator as unknown as { virtualKeyboard?: { hide?: () => void } }).virtualKeyboard?.hide?.();
+      setSymbolKeyboardOpen(true);
+    };
+
     root.addEventListener('focusin', onFocusInSuppress, true);
-    return () => root.removeEventListener('focusin', onFocusInSuppress, true);
-  }, [symbolKeyboardOpen]);
+    root.addEventListener('pointerup', onPointerUpOpen, true);
+    return () => {
+      root.removeEventListener('focusin', onFocusInSuppress, true);
+      root.removeEventListener('pointerup', onPointerUpOpen, true);
+    };
+  }, [isOpen, useSystemKeyboard]);
 
   const handleToggleSymbolKeyboard = useCallback(() => {
     const next = !symbolKeyboardOpen;
     if (next) {
+      setUseSystemKeyboard(false);
       // Snapshot current caret target before dismissing Android's soft keyboard
       const active = document.activeElement as HTMLElement | null;
       if (
@@ -1332,13 +1402,12 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           delete document.body.dataset.dismissingIme;
         }, 0);
       }
-    } else {
-      syncNativeKeyboardSuppression(false);
     }
     setSymbolKeyboardOpen(next);
   }, [symbolKeyboardOpen, syncNativeKeyboardSuppression]);
 
   const handleSwitchToSystemKeyboard = useCallback(() => {
+    setUseSystemKeyboard(true);
     syncNativeKeyboardSuppression(false);
     setSymbolKeyboardOpen(false);
     const saved = lastEditableTargetRef.current;
@@ -2554,7 +2623,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   if (!isOpen) return null;
 
   return (
-    <EditorKeyboardProvider value={symbolKeyboardOpen}>
+    <EditorKeyboardProvider value={suppressNativeKeyboard}>
     <div
       ref={editorRootRef}
       data-note-editor-root="true"
@@ -2576,7 +2645,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <input
               value={title}
-              inputMode={symbolKeyboardOpen ? 'none' : undefined}
+              inputMode={suppressNativeKeyboard ? 'none' : undefined}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="عنوان جزوه یا نکته..."
               className="flex-1 min-w-0 bg-transparent outline-none font-bold text-sm sm:text-base text-[#1A1C16] dark:text-[#E2E3DC] placeholder:text-[#8F9285]"
@@ -3299,6 +3368,11 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             onClose={() => setSymbolKeyboardOpen(false)}
             onSwitchToSystemKeyboard={handleSwitchToSystemKeyboard}
             onInsertSymbol={handleInsertSymbol}
+            onInsertText={handleInsertText}
+            onReplaceCurrentWord={handleReplaceCurrentWord}
+            onMoveCaret={handleMoveCaret}
+            getWordContext={handleGetWordContext}
+            getWordPairContext={handleGetWordPairContext}
             onInsertBranchPreset={handleInsertBranchPreset}
             onSpace={handleKeyboardSpace}
             onNewline={handleKeyboardNewline}
